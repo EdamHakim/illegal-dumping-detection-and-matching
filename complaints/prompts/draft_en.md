@@ -24,7 +24,7 @@ A cart, trolley or pram pushed by hand counts as `vehicle: "cart"` (so `on_foot:
 
 ## Step 2: write the true complaint
 
-Write as a resident reporting it to the city: first person, past tense, 1–4 sentences. Vary across clips: length, certainty, tone (annoyed, matter-of-fact, worried), whether they give the place first or the act first. Hedge what was unclear ("I think it was a van", "two or three bags"). Mention only details visible in the frames; a landmark only if one is visible. Time is vague and matches `time_of_day`: "this morning", "this afternoon", "earlier today", "last night", "around midnight" — never a clock time.
+Write as a resident reporting it to the city: first person, past tense, 1–4 sentences. Vary across clips: length, certainty, tone (annoyed, matter-of-fact, worried), whether they give the place first or the act first. Hedge what was unclear ("I think it was a van", "two or three bags"). Let the text show `motion` without naming it: static = they stopped and left the waste; dynamic = they threw it on the move without stopping. Mention only details visible in the frames; a landmark only if one is visible. Time is vague and matches `time_of_day`: "this morning", "this afternoon", "earlier today", "last night", "around midnight" — never a clock time.
 
 Never write: the clip id, any number of seconds, any clock time (`11:30`), the words "static dumping" or "dynamic dumping", "CCTV", "frame", "camera", "video", or details you cannot see (plates, faces, brands, names).
 
