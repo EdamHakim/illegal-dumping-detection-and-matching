@@ -56,7 +56,7 @@ def contact_sheet(video, onset, out):
                 raise ValueError(f"{video.stem}: cannot read frame at {t:.2f} s")
             h, w = img.shape[:2]
             img = cv2.resize(img, (TILE_W, round(h * TILE_W / w)))
-            label = f"t={t:.1f}s"
+            label = f"t={t:.2f}s"
             cv2.putText(img, label, (8, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 0), 4, cv2.LINE_AA)
             cv2.putText(img, label, (8, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2, cv2.LINE_AA)
             tiles.append(img)
