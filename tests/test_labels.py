@@ -29,3 +29,9 @@ def test_fix_applied(tmp_path, monkeypatch):
     (tmp_path / "MIVIA-IWDD-500" / "labels_fixes.json").write_text('{"vid0481": {"timestamp": 7, "note": "t"}}')
     monkeypatch.setattr(labels, "DATA", tmp_path)
     assert load_labels().set_index("clip_id").loc["vid0481", "onset"] == 7.0
+
+
+def test_onsets_inside_clip():
+    d = load_labels().query("label")
+    bad = d[(d.onset < 0) | (d.onset >= d.duration)]
+    assert bad.empty, bad[["clip_id", "onset", "duration"]].to_string()
