@@ -36,3 +36,9 @@ def test_real_sheet(tmp_path):
     out = contact_sheet(DATA / "MIVIA-IWDD-500/train/videos/vid0001.mp4", 4, tmp_path / "s.jpg")
     img = cv2.imread(str(out))
     assert out.exists() and img.shape[1] <= 4 * 480
+
+
+@pytest.mark.parametrize("dur,onset", [(20.0, 8), (25.5, 18), (79.83, 40)])
+def test_frame_times_no_near_duplicates(dur, onset):
+    t = frame_times(dur, onset, 25)
+    assert min(b - a for a, b in zip(t, t[1:])) >= 0.5, t

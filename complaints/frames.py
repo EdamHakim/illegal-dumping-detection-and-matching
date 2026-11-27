@@ -9,10 +9,11 @@ CONTEXT_S = 4.0  # before/after frames come from at most this far outside the on
 
 
 def _spread(lo, hi, k):
-    """k distinct frame indices spread evenly over [lo, hi]."""
+    """k distinct frame indices at the centres of k equal slices of [lo, hi], so neighbouring regions never touch."""
     if k == 0:
         return []
-    return [int(i) for i in np.round(np.linspace(lo, hi, k))] if k > 1 else [(lo + hi) // 2]
+    w = (hi - lo + 1) / k
+    return [lo + int((j + 0.5) * w) for j in range(k)]
 
 
 def frame_times(duration, onset, fps):
