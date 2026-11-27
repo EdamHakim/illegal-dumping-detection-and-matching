@@ -35,3 +35,16 @@ def test_onsets_inside_clip():
     d = load_labels().query("label")
     bad = d[(d.onset < 0) | (d.onset >= d.duration)]
     assert bad.empty, bad[["clip_id", "onset", "duration"]].to_string()
+
+
+def test_onsets_inside_video():
+    """Label durations can include the audio track (vid0185: 12.32 s label, 11.85 s of video), so check the real stream."""
+    import cv2
+    bad = []
+    for r in load_labels().query("label").itertuples():
+        cap = cv2.VideoCapture(str(r.video_path))
+        dur = cap.get(cv2.CAP_PROP_FRAME_COUNT) / cap.get(cv2.CAP_PROP_FPS)
+        cap.release()
+        if not 0 <= r.onset < dur:
+            bad.append((r.clip_id, r.onset, round(dur, 2)))
+    assert not bad, bad
