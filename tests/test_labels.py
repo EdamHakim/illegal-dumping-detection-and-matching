@@ -1,0 +1,31 @@
+import shutil
+
+import paths
+from complaints import labels
+from complaints.labels import load_labels
+
+
+def test_counts():
+    df = load_labels()
+    assert len(df) == 500
+    assert df.groupby("split").label.sum().to_dict() == {"test": 50, "train": 200}
+
+
+def test_normal_has_no_onset():
+    df = load_labels()
+    assert df.loc[~df.label, "onset"].isna().all()
+
+
+def test_split_filter():
+    assert set(load_labels("test").split) == {"test"}
+
+
+def test_fix_applied(tmp_path, monkeypatch):
+    src = paths.DATA / "MIVIA-IWDD-500"
+    for f in src.glob("*/labels/*.json"):
+        dst = tmp_path / "MIVIA-IWDD-500" / f.relative_to(src)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(f, dst)
+    (tmp_path / "MIVIA-IWDD-500" / "labels_fixes.json").write_text('{"vid0481": {"timestamp": 7, "note": "t"}}')
+    monkeypatch.setattr(labels, "DATA", tmp_path)
+    assert load_labels().set_index("clip_id").loc["vid0481", "onset"] == 7.0
