@@ -89,15 +89,19 @@ def _attr_errors(a):
     return e
 
 
+def is_arabic_script(text):
+    """At least 80 % of the letters are Arabic script (catches Arabizi and Excel's '????')."""
+    ar, lat = len(ARABIC.findall(text)), len(LATIN.findall(text))
+    return ar > 0 and ar / (ar + lat) >= 0.8
+
+
 def _text_errors(r):
     t = r["text"]
     if not isinstance(t, str) or not t.strip():
         return ["empty text"]
     e = [f"leak {m.group(0)!r}" for p in LEAKS for m in [p.search(t)] if m]
-    if r["lang"] == "aeb":
-        ar, lat = len(ARABIC.findall(t)), len(LATIN.findall(t))
-        if ar == 0 or ar / (ar + lat) < 0.8:
-            e.append("aeb text is not in Arabic script")
+    if r["lang"] == "aeb" and not is_arabic_script(t):
+        e.append("aeb text is not in Arabic script")
     return e
 
 
