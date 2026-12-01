@@ -96,3 +96,8 @@ def test_both_backbones_same_steps_on_real_clip():
     b = extract_video(VID1, "videomae", *load_videomae(dev), dev)
     assert a.shape == (len(step_times(dur)), 512) and b.shape == (len(step_times(dur)), 768)
     assert np.isfinite(a).all() and np.isfinite(b).all()
+
+
+def test_remap_skips_key_bias_when_model_has_none():  # transformers 5.20: key projection without bias
+    out = remap_videomae_state(fake_sd(), {P + "query.bias", P + "value.bias", P + "query.weight"})
+    assert set(out) == {P + "query.bias", P + "value.bias", P + "query.weight"}

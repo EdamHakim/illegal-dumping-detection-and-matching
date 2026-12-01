@@ -138,3 +138,21 @@ def test_train_config_retrains_when_no_previous_detector(tmp_path, monkeypatch):
     ns = {}
     exec(TRAIN_CONFIG, ns)
     assert ns["RETRAIN_DETECTION"]
+
+
+def test_config_finds_datasets_wherever_kaggle_mounts_them(tmp_path, monkeypatch):
+    from kaggle.build_notebooks import TRAIN_CONFIG
+    inp = tmp_path / "input" / "datasets" / "someone"
+    for name, marker in (("o2-code", "paths.py"), ("o2-data", "MIVIA-IWDD-500/x"), ("o2-features", "extract_stats.csv"),
+                         ("o2-detection", "cv_videomae.json")):
+        (inp / name / marker).parent.mkdir(parents=True, exist_ok=True)
+        (inp / name / marker).write_text("")
+    monkeypatch.setenv("O2_INPUT", str(tmp_path / "input"))
+    for k in ("O2_DATA", "O2_CODE", "O2_FEATURES", "O2_PREV"):
+        monkeypatch.setenv(k, "")  # recorded first, so monkeypatch restores what the cell sets
+        monkeypatch.delenv(k)
+    monkeypatch.setenv("O2_WORK", str(tmp_path))
+    ns = {}
+    exec(TRAIN_CONFIG, ns)
+    assert ns["CODE"] == inp / "o2-code" and os.environ["O2_DATA"] == str(inp / "o2-data")
+    assert ns["FEATURES"] == inp / "o2-features" and ns["PREV"] == inp / "o2-detection"

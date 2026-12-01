@@ -12,8 +12,15 @@ COMMON_CONFIG = '''\
 import os, sys
 from pathlib import Path
 # Paths: Kaggle defaults; tests override them through environment variables.
-os.environ.setdefault("O2_DATA", "/kaggle/input/o2-data")      # MIVIA-IWDD-500/, complaints/, annotations/, features/QVHighlight
-CODE = Path(os.environ.get("O2_CODE", "/kaggle/input/o2-code"))  # this repo, uploaded as a zip
+INPUT = Path(os.environ.get("O2_INPUT", "/kaggle/input"))
+def find_input(env, marker, name):
+    """The env var if set, else the attached dataset holding `marker` (Kaggle's mount paths change between versions)."""
+    if os.environ.get(env):
+        return Path(os.environ[env])
+    hit = next(INPUT.glob(f"**/{marker}"), None)
+    return hit.parent if hit else INPUT / name
+os.environ.setdefault("O2_DATA", str(find_input("O2_DATA", "MIVIA-IWDD-500", "o2-data")))  # MIVIA-IWDD-500/, complaints/, annotations/, features/QVHighlight
+CODE = find_input("O2_CODE", "paths.py", "o2-code")  # this repo, uploaded as a zip
 sys.path.insert(0, str(CODE))
 WORK = Path(os.environ.get("O2_WORK", "/kaggle/working"))
 SMOKE = os.environ.get("O2_SMOKE") == "1"                       # tiny local test run
@@ -143,8 +150,8 @@ shutil.make_archive(str(WORK / "o2-features"), "zip", FEATURES)
 ]
 
 TRAIN_CONFIG = COMMON_CONFIG + '''\
-FEATURES = Path(os.environ.get("O2_FEATURES", "/kaggle/input/o2-features"))  # output of extract_features.ipynb
-PREV = Path(os.environ.get("O2_PREV", "/kaggle/input/o2-detection"))        # a previous run's detection/ folder
+FEATURES = find_input("O2_FEATURES", "extract_stats.csv", "o2-features")  # output of extract_features.ipynb
+PREV = find_input("O2_PREV", "cv_videomae.json", "o2-detection")         # a previous run's detection/ folder
 RETRAIN_DETECTION = os.environ.get("O2_RETRAIN") == "1" or not PREV.exists()  # False reuses PREV
 SCENE_THR = 0.90          # set by eye from the closest-pairs sheet below
 BACKBONES = ["clip", "videomae"]

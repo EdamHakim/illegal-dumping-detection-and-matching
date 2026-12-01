@@ -22,7 +22,8 @@ def remap_videomae_state(sd, target_keys):
             b = k[: -len("q_bias")]
             out[b + "query.bias"] = v
             out[b + "value.bias"] = sd[b + "v_bias"]
-            out[b + "key.bias"] = torch.zeros_like(v)  # VideoMAE has no key bias
+            if b + "key.bias" in target_keys:  # 5.x before 5.20 has a key bias; VideoMAE trained none
+                out[b + "key.bias"] = torch.zeros_like(v)
         elif not k.endswith("attention.attention.v_bias"):
             out[k] = v
     return out
