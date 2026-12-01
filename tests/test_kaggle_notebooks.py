@@ -85,3 +85,45 @@ def test_extract_notebook_smoke(tmp_path):
     if "mclip" in encoders:
         with np.load(tmp_path / "features/text/text_mclip.npz") as z:
             assert len(z["keys"]) == 12
+
+
+def _synthetic_inputs(root):
+    """Features and text features for every real clip and complaint key, with signal the notebook can learn."""
+    import pandas as pd
+    from complaints.labels import load_labels
+    from detection.sampling import save_features, step_times
+    from matching.data import load_complaints
+    from matching.text import save_text
+    rng = np.random.default_rng(0)
+    labels = load_labels()
+    dump = {"clip": rng.normal(size=512), "videomae": rng.normal(size=768)}
+    clip_dir = {}
+    for r in labels.itertuples():
+        clip_dir[r.clip_id] = rng.normal(size=512)
+        for bb, dim in (("clip", 512), ("videomae", 768)):
+            x = rng.normal(scale=0.5, size=(len(step_times(r.duration)), dim))
+            if r.label:
+                k = int(r.onset * 2)
+                x[k:] += 2 * dump[bb]
+                if bb == "clip":
+                    x[max(0, k - 4):k + 16] += 2 * clip_dir[r.clip_id]
+            save_features(root / "mivia" / bb / f"{r.clip_id}.npz", x)
+    comp = load_complaints(DATA / "complaints/complaints.jsonl")
+    emb = np.stack([clip_dir[c] + rng.normal(scale=0.5, size=512) if k == "true" else rng.normal(size=512)
+                    for c, k in zip(comp.clip_id, comp.kind)])
+    for e in ("mclip", "nllb_clip"):
+        save_text(root / "text" / f"text_{e}.npz", list(comp.key), emb)
+    pd.DataFrame({"backbone": ["clip", "videomae"], "clip_id": "vid0001", "seconds": 1.0, "frames": 100,
+                  "fps_processed": 100.0, "peak_mem_mb": 1.0}).to_csv(root / "extract_stats.csv", index=False)
+
+
+@pytest.mark.skipif(not (DATA / "complaints/complaints.jsonl").exists(), reason="real data not present")
+def test_train_notebook_smoke(tmp_path):
+    if not (KAGGLE / "train.ipynb").exists():
+        pytest.fail("train.ipynb not built")
+    _synthetic_inputs(tmp_path / "features")
+    _run("train.ipynb", {"O2_DATA": str(DATA), "O2_CODE": str(ROOT), "O2_FEATURES": str(tmp_path / "features"),
+                         "O2_WORK": str(tmp_path / "work"), "O2_SMOKE": "1", "O2_RETRAIN": "1"}, tmp_path)
+    for bb in ("clip", "videomae"):
+        assert (tmp_path / f"work/detection/predictions_{bb}.csv").exists()
+    assert (tmp_path / "work/matching_choices.json").exists()
