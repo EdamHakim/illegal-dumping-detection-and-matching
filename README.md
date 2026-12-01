@@ -11,7 +11,7 @@ Done: the complaint dataset on MIVIA-IWDD-500, `Data/Module 5/O2/complaints/comp
 Part 2, detection and matching (plans: `docs/plans/2026-12-01-o2-detection-matching-*.md`):
 - `detection/`: frame sampling, frozen CLIP and VideoMAE features, scene-grouped folds, a small temporal head that gives each video a dumping score and an onset, and the contest metrics (Δt = 5 s and 3 s).
 - `matching/`: act windows, text features, the fusion scorer that matches a complaint to an act, its metrics, and `search`.
-- `kaggle/`: the two notebooks, built by `python kaggle/build_notebooks.py` (it skips notebooks that already hold outputs unless `--force`). Each notebook carries a copy of the modules it needs as `%%writefile` cells, so after changing a module, rebuild the notebooks and import them into Kaggle again.
+- `kaggle/`: the two notebooks, built by `python kaggle/build_notebooks.py` (it skips notebooks that already hold outputs unless `--force`). Each notebook defines all the code it runs in its own cells and imports nothing from this project, so after changing a module, rebuild the notebooks and import them into Kaggle again.
 
 ## Run on Kaggle
 

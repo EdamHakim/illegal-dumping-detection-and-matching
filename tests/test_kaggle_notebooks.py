@@ -1,4 +1,5 @@
 import ast
+import re
 import os
 from pathlib import Path
 
@@ -62,17 +63,18 @@ def test_builder_matches_saved(name):
 
 
 @pytest.mark.parametrize("name", NBS)
-def test_notebook_carries_current_code(name):
-    """Each module the notebooks import is written by a %%writefile cell holding the repo file's current text."""
-    cells = {c.source.partition("\n")[0]: c.source.partition("\n")[2]
-             for c in _code(_nb(name)) if c.source.startswith("%%writefile")}
-    files = ["paths.py", "complaints/__init__.py", "complaints/labels.py",
-             *(p.relative_to(ROOT).as_posix() for d in ("detection", "matching") for p in sorted((ROOT / d).glob("*.py")))]
-    for f in files:
-        if not (ROOT / f).read_text(encoding="utf-8"):
-            continue  # empty __init__.py files are created by the folder cell
-        assert cells.get(f'%%writefile "{{CODE_DIR}}/{f}"') == (ROOT / f).read_text(encoding="utf-8"), f
-    assert not any("o2-code" in c.source or "O2_CODE" in c.source for c in _code(_nb(name)))
+def test_notebook_defines_all_code_itself(name):
+    """Every function and class of the project modules is defined in a notebook cell; nothing is imported from them."""
+    nb = _nb(name)
+    defined = {n.name for c in _code(nb) for n in ast.parse(c.source).body
+               if isinstance(n, (ast.FunctionDef, ast.ClassDef))}
+    for f in ["complaints/labels.py", *(p for d in ("detection", "matching") for p in (ROOT / d).glob("*.py"))]:
+        tree = ast.parse((ROOT / f).read_text(encoding="utf-8"))
+        missing = {n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.ClassDef))} - defined
+        assert not missing, (f, missing)
+    for c in nb.cells:
+        assert not re.search(r"^\s*(from|import)\s+(paths|complaints|detection|matching)\b", c.source, re.M), c.source[:80]
+        assert not re.search(r"\b(the|this|our) repo\b|repository|build_notebooks|%%writefile|o2-code|\bgit\b", c.source, re.I), c.source[:80]
 
 
 def _run(name, env, tmp_path):
@@ -168,5 +170,5 @@ def test_config_finds_datasets_wherever_kaggle_mounts_them(tmp_path, monkeypatch
     monkeypatch.setenv("O2_WORK", str(tmp_path))
     ns = {}
     exec(TRAIN_CONFIG, ns)
-    assert os.environ["O2_DATA"] == str(inp / "o2-data")
+    assert os.environ["O2_DATA"] == str(inp / "o2-data") and ns["DATA"] == inp / "o2-data"
     assert ns["FEATURES"] == inp / "o2-features" and ns["PREV"] == inp / "o2-detection"

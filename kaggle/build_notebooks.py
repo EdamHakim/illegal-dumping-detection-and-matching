@@ -1,7 +1,8 @@
-"""Writes the two Kaggle notebooks from the cell lists below. Logic lives in detection/ and matching/; each notebook
-carries a copy of those modules as %%writefile cells, so Kaggle needs no code dataset. Run
+"""Writes the two Kaggle notebooks from the cell lists below. Logic lives in detection/ and matching/ (tested there);
+each notebook defines that code itself in plain cells and imports nothing from the project. Run
 `python kaggle/build_notebooks.py` after editing a cell list or a module; `--force` overwrites a notebook that already
 holds outputs (a saved Kaggle run)."""
+import ast
 import sys
 from pathlib import Path
 
@@ -21,6 +22,7 @@ def find_input(env, marker, name):
     hit = next(INPUT.glob(f"**/{marker}"), None)
     return hit.parent if hit else INPUT / name
 os.environ.setdefault("O2_DATA", str(find_input("O2_DATA", "MIVIA-IWDD-500", "o2-data")))  # MIVIA-IWDD-500/, complaints/, annotations/, features/QVHighlight
+DATA = Path(os.environ["O2_DATA"])
 WORK = Path(os.environ.get("O2_WORK", "/kaggle/working"))
 SMOKE = os.environ.get("O2_SMOKE") == "1"                       # tiny local test run
 SEED = 0
@@ -29,8 +31,22 @@ DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 '''
 
 EXTRACT_CELLS = [
-    ("md", "# O2 feature extraction\n\nVideos → CLIP and VideoMAE step features; complaint and QVHighlights texts → "
-           "text features. Run on a T4 with internet on (Save & Run All). Rerunning resumes where a session stopped."),
+    ("md", "# O2 feature extraction\n\n"
+           "This notebook turns the raw inputs into the fixed-size features that `train.ipynb` learns from. Nothing is "
+           "trained here: every model is a frozen, pretrained network downloaded from Hugging Face.\n\n"
+           "**What it produces** in `/kaggle/working/features/`, zipped as `o2-features.zip`:\n\n"
+           "| Output | Content |\n|---|---|\n"
+           "| `mivia/clip/<clip>.npz` | one 512-number CLIP image vector per 0.5 s step of each of the 500 MIVIA videos |\n"
+           "| `mivia/videomae/<clip>.npz` | one 768-number VideoMAE vector per 0.5 s step (16 frames around the step) |\n"
+           "| `text/text_mclip.npz` | a multilingual CLIP vector for every complaint (en, fr, Derja) |\n"
+           "| `text/text_nllb_clip.npz`, `text/translations.csv` | complaints translated to English with NLLB, then "
+           "CLIP text vectors |\n"
+           "| `text/text_qvh_*.npz` | QVHighlights query vectors, for optional matcher pretraining |\n"
+           "| `extract_stats.csv` | speed and peak GPU memory per video |\n\n"
+           "**How to run:** attach the `o2-data` dataset, choose a GPU (T4), turn Internet on (the weights download "
+           "from Hugging Face), then *Save & Run All*. The first cell holds the settings: remove an entry from "
+           "`TEXT_ENCODERS` to skip that encoder. Videos already done in this session are skipped, so re-running a "
+           "cell after an error continues where it stopped; a new session starts again from the first video."),
     ("code", COMMON_CONFIG + '''\
 FEATURES = WORK / "features"
 BACKBONES = ["clip", "videomae"]
@@ -38,28 +54,34 @@ BACKBONES = ["clip", "videomae"]
 TEXT_ENCODERS = [e for e in os.environ.get("O2_TEXT_ENCODERS", "mclip,nllb_clip").split(",") if e]
 LIMIT = 2 if SMOKE else None
 '''),
-    ("md", "## Environment"),
+    ("md", "## Environment and labels\n\nPrints the library versions and the GPU, then loads the MIVIA labels for "
+           "all 500 videos: clip id, train or test split, dumping or not, onset time and video path."),
     ("code", '''\
 import shutil, time
 import numpy as np, pandas as pd, transformers
-from paths import DATA
-from complaints.labels import load_labels
-from detection.backbones import extract_all, extract_video, kinetics_top5, load_clip, load_videomae
-from detection.sampling import video_meta
 print("torch", torch.__version__, "| transformers", transformers.__version__, "|", DEVICE,
       torch.cuda.get_device_name(0) if DEVICE == "cuda" else "")
 all_labels = load_labels()
 labels = all_labels.head(LIMIT) if LIMIT else all_labels
 print(len(labels), "videos")
 '''),
-    ("md", "## Sanity check: VideoMAE loads with its real attention biases"),
+    ("md", "## Sanity check: VideoMAE weights\n\nVideoMAE's checkpoint stores its attention biases under names that "
+           "some `transformers` versions do not recognise. If they were dropped, the features would be wrong with no "
+           "error at all. So the first video is classified with VideoMAE's own Kinetics head: *garbage collecting* "
+           "must be in the top 5, which only happens when the weights loaded correctly."),
     ("code", '''\
 vm, vp = load_videomae(DEVICE)
 top = kinetics_top5(vm, vp, all_labels.set_index("clip_id").video_path["vid0001"], DEVICE)
 print(top)
 assert "garbage collecting" in [k for k, _ in top], "VideoMAE weights look wrong"
 '''),
-    ("md", "## Video features (one row per 0.5 s step)"),
+    ("md", "## Video features\n\nEach video is cut into 0.5 s steps, and each step gets one row:\n"
+           "- **CLIP ViT-B/32** embeds the single frame at that time (512 numbers): what is in the scene;\n"
+           "- **VideoMAE** embeds 16 frames spaced 4 apart and centred on that time (768 numbers): what is moving.\n\n"
+           "Frames are shrunk to a short side of 256 pixels while decoding, so the 4K videos fit in memory; both "
+           "models resize to 224 anyway. Each video is saved as soon as it is done. The table at the end shows the "
+           "processing speed (video frames per second) and the peak GPU memory of each backbone. This is the long "
+           "part of the notebook."),
     ("code", '''\
 stats = []
 for bb in BACKBONES:
@@ -86,10 +108,15 @@ st.to_csv(stats_file, index=False)
 shutil.copy(stats_file, FEATURES / "extract_stats.csv")
 st.groupby("backbone")[["fps_processed", "peak_mem_mb"]].agg(["mean", "max"])
 '''),
-    ("md", "## Complaint texts"),
+    ("md", "## Complaint texts\n\nEvery complaint (true descriptions and near-misses, in English, French and "
+           "Tunisian Derja) becomes one vector, in two ways, so `train.ipynb` can compare them:\n"
+           "- **mclip**: a multilingual CLIP text encoder reads each language directly;\n"
+           "- **nllb_clip**: NLLB translates French and Derja to English first, then the CLIP text encoder reads the "
+           "English. The translations are saved in `translations.csv`, and the first Derja ones are shown below so "
+           "you can judge their quality.\n\n"
+           "Both kinds of vector live in the same space as the CLIP image vectors above, which is what lets a "
+           "complaint be compared with a video."),
     ("code", '''\
-from matching.data import load_complaints
-from matching.text import MCLIP_REPO, NLLB_REPO, encode_clip_text, encode_mclip, load_text, save_text, translate
 comp = load_complaints(DATA / "complaints" / "complaints.jsonl")
 if LIMIT:
     comp = comp.groupby("lang").head(4)
@@ -121,7 +148,10 @@ if "nllb_clip" in TEXT_ENCODERS:
     save_text(TEXT / "text_nllb_clip.npz", list(comp.key), encode_clip_text(list(tr.english), cm, cp, DEVICE))
     display(tr[tr.lang == "aeb"].head(5))
 '''),
-    ("md", "## QVHighlights queries (for optional matcher pretraining)"),
+    ("md", "## QVHighlights queries\n\nQVHighlights is a public set of YouTube videos with English sentences that "
+           "describe moments in them. `train.ipynb` can pretrain the matcher on it before fitting it to MIVIA, and "
+           "keeps that only if cross-validation says it helps. Only the sentences are encoded here; the matching "
+           "video features come precomputed in `o2-data`."),
     ("code", '''\
 ann = DATA / "annotations" / "moment_detr" / "data"
 qvh = pd.concat([pd.read_json(ann / f"highlight_{s}_release.jsonl", lines=True) for s in ("train", "val")])
@@ -134,8 +164,11 @@ if "nllb_clip" in TEXT_ENCODERS:
     save_text(TEXT / "text_qvh_clip.npz", qkeys, encode_clip_text(list(qvh.query), cm, cp, DEVICE))
 print(len(qkeys), "queries")
 '''),
-    ("md", "## Output check and archive\n\nDownload `o2-features.zip`, unzip it into `DATA/features/`, and upload "
-           "it as the Kaggle dataset `o2-features`."),
+    ("md", "## Output check and archive\n\nChecks that every video has a feature file for each backbone and every "
+           "complaint has a vector for each text encoder, then zips the whole `features/` folder into "
+           "`o2-features.zip`.\n\n**Next:** download `o2-features.zip` from this notebook's output and upload it as a "
+           "new private Kaggle dataset named `o2-features`; `train.ipynb` reads from it. Keep an unzipped copy in "
+           "your local data folder under `features/`."),
     ("code", '''\
 for bb in BACKBONES:
     n = len([p for p in (FEATURES / "mivia" / bb).glob("*.npz") if not p.name.endswith(".tmp.npz")])
@@ -170,7 +203,8 @@ if SMOKE:
 TRAIN_CELLS = [
     ("md", "# O2 detection and complaint matching\n\nPart 1 detects dumping acts and their onset in every MIVIA "
            "video. Part 2 matches citizen complaints (en, fr, Derja) to detected acts. Every choice is made by "
-           "5-fold scene-grouped cross-validation on the 400 training videos; the test split is scored once."),
+           "5-fold scene-grouped cross-validation on the 400 training videos; the test split is scored once.\n\n"
+           "**Outputs:** `detection/` (heads, predictions, CV choices) and `matching_choices.json`."),
     ("code", TRAIN_CONFIG),
     ("md", "# Part 1: detection\n\n`vid0340` and `vid0358` stay in detection training (the official split is "
            "kept), although the complaint dataset dropped them: they show the same events as test `vid0359` and "
@@ -180,12 +214,6 @@ import json, shutil
 import numpy as np, pandas as pd, matplotlib.pyplot as plt
 from IPython.display import Image
 from sklearn.metrics import balanced_accuracy_score
-from paths import DATA
-from complaints.labels import load_labels
-from detection.metrics import bootstrap_ci, bootstrap_diff, chance_corrected, median_reference, random_reference, score_detections
-from detection.sampling import load_features, step_times
-from detection.scenes import closest_pairs, cross_split_pairs, make_folds, pair_sheet, scene_groups, video_embedding
-from detection.train import HeadConfig, cross_validate, fit_head, load_head, predict_curves, predictions_table, save_head, tune_tau_shift
 labels = load_labels()
 train, test = labels[labels.split == "train"], labels[labels.split == "test"]
 feats = {bb: {c: load_features(FEATURES / "mivia" / bb, c) for c in labels.clip_id} for bb in BACKBONES}
@@ -196,9 +224,10 @@ OUT = WORK / "detection"
 OUT.mkdir(parents=True, exist_ok=True)
 print(len(train), "train /", len(test), "test videos")
 '''),
-    ("md", "## Scenes and folds\n\nClips of one camera or event must not sit in different folds. Scenes are "
-           "clusters of CLIP video embeddings; check the closest pairs below and set `SCENE_THR` so that pairs "
-           "from one scene are above it."),
+    ("md", "## Scenes and folds\n\nClips of one camera or event must not sit in different folds, or "
+           "cross-validation would test on scenes it trained on. Scenes are clusters of CLIP video embeddings; "
+           "check the closest pairs below and set `SCENE_THR` so that pairs from one scene are above it. If one "
+           "scene grows bigger than a fold, the cell stops and asks for a higher `SCENE_THR`."),
     ("code", '''\
 emb = {c: video_embedding(feats["clip"][c]) for c in labels.clip_id}
 temb = {c: emb[c] for c in train.clip_id}
@@ -215,7 +244,9 @@ display(cross_split_pairs(emb, labels, SCENE_THR).round(3))
 folds = make_folds(train, groups, k=FOLDS, seed=SEED)
 display(pd.crosstab(folds, train.set_index("clip_id").loc[folds.index, "event_type"]))
 '''),
-    ("md", "## Train the heads (cross-validated choices, then one fit on all 400)"),
+    ("md", "## Train the detection heads\n\nOne small temporal head per backbone reads the step features and scores "
+           "each 0.5 s step. Cross-validation picks the target length around the onset (`POS_LENS`), the score "
+           "threshold `tau` and the onset shift; then one head is fitted on all 400 training videos."),
     ("code", '''\
 test_curves, choice = {}, {}
 for bb in BACKBONES:
@@ -244,8 +275,10 @@ for bb in BACKBONES:
 display(pd.DataFrame(choice).T)
 preds = {bb: pd.read_csv(OUT / f"predictions_{bb}.csv").set_index("clip_id") for bb in BACKBONES}
 '''),
-    ("md", "## Test results (contest protocol)\n\nA detection p counts if g − Δt ≤ p ≤ g + 10 s. F1_corr is F1 "
-           "corrected for chance against the random reference (0 = chance)."),
+    ("md", "## Test results (contest protocol)\n\nA detection p counts if g − Δt ≤ p ≤ g + 10 s, where g is the "
+           "true onset; a detection outside that window is both a false positive and a miss. D is the mean onset "
+           "error of the hits. F1_corr is F1 corrected for chance against the random reference (0 = chance). "
+           "`always_median` and `random` are the baselines to beat."),
     ("code", '''\
 T = test.set_index("clip_id")
 def contest_frame(p):
@@ -278,7 +311,8 @@ display(pd.DataFrame(rows).round(3))
 print("Extraction speed and peak GPU memory (Kaggle GPU)")
 display(pd.read_csv(FEATURES / "extract_stats.csv").groupby("backbone")[["fps_processed", "peak_mem_mb"]].agg(["mean", "max"]).round(1))
 '''),
-    ("md", "## Is the difference real? Paired bootstrap over test videos (F1 at Δt = 5 s)"),
+    ("md", "## Is the difference real?\n\nPaired bootstrap over the 100 test videos (F1 at Δt = 5 s). A model "
+           "*beats* another only if the whole 95 % interval of the difference is above 0."),
     ("code", '''\
 Tr = T.reset_index()
 def f1_stat(df):
@@ -294,7 +328,8 @@ for a, b in [("head_videomae", "head_clip"), ("head_videomae", "always_median"),
                  "verdict": "beats" if lo > 0 else "worse" if hi < 0 else "not distinguishable"})
 display(pd.DataFrame(rows).round(3))
 '''),
-    ("md", "## Example score curves (main model)"),
+    ("md", "## Example score curves\n\nThe VideoMAE head's score over time for two flagged dumping videos, two "
+           "missed ones and two false alarms. Green: true onset; red dashes: predicted onset; dotted: threshold."),
     ("code", '''\
 p, tau = preds[DET], choice[DET]["tau"]
 picks = ([(c, "hit") for c in T.index if T.label[c] and p.is_dump[c]][:2]
@@ -315,11 +350,6 @@ plt.tight_layout(); plt.show()
     ("md", "# Part 2: complaint matching\n\nAn act is the CLIP steps from onset − 2 s to onset + 8 s. The fusion "
            "model is trained on the 198 train dumping clips with complaints, on the same scene-grouped folds."),
     ("code", '''\
-from matching.data import act_window, load_complaints, near_miss_keys, pool_steps, qvh_pairs
-from matching.metrics import end_to_end_hits, pairwise_acc, per_query_ranks, ranking_metrics, tune_threshold
-from matching.model import zero_shot_scores
-from matching.text import load_text
-from matching.train import MatchConfig, cross_validate_matcher, fit_matcher, pretrain_qvh, score, search
 comp = load_complaints(DATA / "complaints" / "complaints.jsonl")
 ctrain, ctest = comp[comp.split == "train"], comp[comp.split == "test"]
 cfeats, onsets = feats["clip"], dict(zip(labels.clip_id, labels.onset))
@@ -338,7 +368,9 @@ def acts_for(clips, ons, cfg):
     return [pool_steps(a, cfg.pool) if cfg.pool > 1 else a for a in (act_window(cfeats[c], ons[c]) for c in clips)]
 print(len(mfolds), "train clips with complaints;", len(TEST_CLIPS), "test clips")
 '''),
-    ("md", "## Cross-validation: encoder, QVHighlights pretraining, zero-shot reference"),
+    ("md", "## Cross-validation: text encoder and QVHighlights pretraining\n\nRecall@1 per language: how often the "
+           "right clip ranks first among the held-out fold's clips. Zero-shot is plain cosine similarity with no "
+           "training, the reference to beat. QVHighlights pretraining is kept only where it raises R@1."),
     ("code", '''\
 def r1_by_lang(d, col="score"):
     t = d[d.kind == "true"]
@@ -393,7 +425,9 @@ display(pd.DataFrame(rows).round(3))
 print("Kept:", {e: "match x detection" if u else "match" for e, u in USE_DET.items()})
 display(pd.DataFrame(THR).round(3))
 '''),
-    ("md", "## Final matchers (all 198 train clips), then the test scores"),
+    ("md", "## Final matchers and test ranking\n\nEach matcher is refitted on all 198 train clips with the choices "
+           "above, which are saved to `matching_choices.json` before any test score is computed. Then each test "
+           "complaint ranks the 50 test clips at their true onsets."),
     ("code", '''\
 final = {e: fit_matcher(cfeats, onsets, texts[e], ctrain, list(mfolds.index), mcfg(PRE[e]), DEVICE, SEED,
                         pretrained.get(e) if PRE[e] else None) for e in TEXT_ENCODERS}
@@ -413,7 +447,9 @@ rank_rows = [{"model": name, "lang": l, **ranking_metrics(s[(tq.lang == l).to_nu
 print(f"Ranking {len(TEST_CLIPS)} test clips at their true onsets; chance R@1 = {1 / len(TEST_CLIPS):.3f}")
 display(pd.DataFrame(rank_rows).pivot(index="model", columns="lang").round(3))
 '''),
-    ("md", "## Near-miss complaints (one detail wrong)"),
+    ("md", "## Near-miss complaints\n\nEach near-miss describes the right clip with one detail wrong. Pairwise "
+           "accuracy: how often the true complaint outscores its near-misses (0.5 = chance). The yes/no rates use "
+           "the per-language thresholds."),
     ("code", '''\
 NM, nm_rows = {}, []
 for e in TEXT_ENCODERS:
@@ -451,7 +487,9 @@ for e in TEXT_ENCODERS:
 print(len(cand), "detected acts on test videos")
 display(pd.DataFrame({e: pd.Series(h).groupby(tq.lang.to_numpy()).mean() for e, h in e2e.items()}).round(3))
 '''),
-    ("md", "## Bootstrap over test clips (95 % intervals)"),
+    ("md", "## Bootstrap over test clips\n\n95 % intervals for the main claims, with and without the two leaked "
+           "test videos. `ok` is True when the whole interval is on the right side (above chance, or above 0 for a "
+           "difference)."),
     ("code", '''\
 ranks = {name: pd.Series(per_query_ranks(s, true_idx) == 1, index=tq.key) for name, s in scores.items()}
 key_of = {(r.clip_id, r.lang): r.key for r in tq.itertuples()}
@@ -491,7 +529,8 @@ print("true camera:", r.clip_id, "| true onset:", onsets[r.clip_id], "s")
 display(tb.head(5).round(3))
 print("answer:", "yes" if yes else "no, flag for a site visit")
 '''),
-    ("md", "## Checks"),
+    ("md", "## Checks\n\nNo test clip was used in training, folds cover exactly the training videos, and every "
+           "output has the expected size."),
     ("code", '''\
 assert set(folds.index) == set(train.clip_id) and not set(folds.index) & set(test.clip_id)
 assert not set(TEST_CLIPS) & set(mfolds.index)
@@ -506,23 +545,25 @@ print("all checks passed")
 ]
 
 ROOT = HERE.parent
-CODE_FILES = ["paths.py", "complaints/__init__.py", "complaints/labels.py",
-              *(p.relative_to(ROOT).as_posix() for d in ("detection", "matching") for p in sorted((ROOT / d).glob("*.py")))]
+# Dependency order: each module only uses names defined in the ones before it (and DATA from the config cell).
+CODE_FILES = ["complaints/labels.py", "detection/sampling.py", "detection/metrics.py", "detection/targets.py",
+              "detection/head.py", "detection/backbones.py", "detection/scenes.py", "detection/train.py",
+              "matching/data.py", "matching/model.py", "matching/text.py", "matching/metrics.py", "matching/train.py"]
+PROJECT = {"paths", "complaints", "detection", "matching"}
+
+
+def module_cell(f):
+    """A module's source without its imports of other project modules: in the notebook they share one namespace."""
+    text = (ROOT / f).read_text(encoding="utf-8")
+    drop = {i for n in ast.parse(text).body if isinstance(n, ast.ImportFrom) and n.module.split(".")[0] in PROJECT
+            for i in range(n.lineno - 1, n.end_lineno)}
+    return "".join(l for i, l in enumerate(text.splitlines(keepends=True)) if i not in drop)
 
 
 def code_cells():
-    """The modules the notebooks import, written into WORK/o2_code by %%writefile cells (read fresh at build time)."""
-    return [("md", "## Code\n\nThese cells write the project's modules into the working folder. They are copied from "
-                   "the repo by `kaggle/build_notebooks.py`: edit the repo and rebuild, not these cells."),
-            ("code", '''\
-CODE_DIR = (WORK / "o2_code").as_posix()
-for d in ("complaints", "detection", "matching"):
-    Path(CODE_DIR, d).mkdir(parents=True, exist_ok=True)
-    Path(CODE_DIR, d, "__init__.py").touch()  # empty files: %%writefile refuses an empty cell
-'''),
-            *(("code", f'%%writefile "{{CODE_DIR}}/{f}"\n' + text) for f in CODE_FILES
-              if (text := (ROOT / f).read_text(encoding="utf-8"))),
-            ("code", "import importlib\nsys.path.insert(0, CODE_DIR)\nimportlib.invalidate_caches()\n")]
+    return [("md", "## Functions\n\nEverything the rest of the notebook calls: labels, frame sampling, backbones, "
+                   "detection metrics, scenes and the temporal head, then the complaint matcher."),
+            *(("code", module_cell(f)) for f in CODE_FILES)]
 
 
 def with_code(cells):
