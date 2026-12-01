@@ -26,8 +26,17 @@ def video_meta(path):
     return fps, n, n / fps
 
 
-def read_frames(path, indices):
-    """RGB frames in the order of `indices`, decoded once front to back; indices past the real end get the last frame."""
+def _rgb(f, short):
+    h, w = f.shape[:2]
+    if min(h, w) > short:  # both processors resize to 224 anyway; full-size 4K frames would not fit in RAM
+        s = short / min(h, w)
+        f = cv2.resize(f, (round(w * s), round(h * s)), interpolation=cv2.INTER_AREA)
+    return cv2.cvtColor(f, cv2.COLOR_BGR2RGB)
+
+
+def read_frames(path, indices, short=256):
+    """RGB frames in the order of `indices`, decoded once front to back and shrunk to a short side of at most
+    `short`; indices past the real end get the last frame."""
     wanted = set(int(i) for i in indices)
     last_needed = max(wanted)
     cap = cv2.VideoCapture(str(path))
@@ -38,12 +47,12 @@ def read_frames(path, indices):
             break
         last = f
         if i in wanted:
-            got[i] = cv2.cvtColor(f, cv2.COLOR_BGR2RGB)
+            got[i] = _rgb(f, short)
         i += 1
     cap.release()
     if last is None:
         raise ValueError(f"{Path(path).stem}: no frame could be decoded")
-    tail = cv2.cvtColor(last, cv2.COLOR_BGR2RGB)
+    tail = _rgb(last, short)
     return [got.get(int(k), tail) for k in indices]
 
 

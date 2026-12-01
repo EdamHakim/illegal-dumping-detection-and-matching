@@ -49,6 +49,9 @@ def scene_groups(emb, thr):
 def make_folds(labels, groups, k=5, seed=0):
     y = labels["label"].astype(str) + "|" + labels["event_type"].astype(str)
     g = labels["clip_id"].map(groups)
+    if g.value_counts().max() > len(labels) / k:
+        raise ValueError(f"largest scene has {g.value_counts().max()} of {len(labels)} clips, more than a fold: "
+                         "raise SCENE_THR")
     folds = pd.Series(-1, index=labels["clip_id"].to_numpy(), name="fold")
     cv = StratifiedGroupKFold(k, shuffle=True, random_state=seed)
     for f, (_, te) in enumerate(cv.split(labels, y, g)):

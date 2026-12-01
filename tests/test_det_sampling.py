@@ -51,3 +51,9 @@ def test_features_roundtrip(tmp_path):
     save_features(tmp_path / "a" / "vid0001.npz", x)
     y = load_features(tmp_path / "a", "vid0001")
     assert y.dtype == np.float32 and y.shape == (7, 512) and np.allclose(x, y, atol=1e-3)
+
+
+@needs_data
+def test_read_frames_downscaled_to_short_side():
+    f = read_frames(VID1, [0, 3], short=64)
+    assert min(f[0].shape[:2]) == 64 and f[0].shape == f[1].shape

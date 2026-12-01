@@ -127,3 +127,14 @@ def test_train_notebook_smoke(tmp_path):
     for bb in ("clip", "videomae"):
         assert (tmp_path / f"work/detection/predictions_{bb}.csv").exists()
     assert (tmp_path / "work/matching_choices.json").exists()
+
+
+def test_train_config_retrains_when_no_previous_detector(tmp_path, monkeypatch):
+    from kaggle.build_notebooks import TRAIN_CONFIG
+    monkeypatch.delenv("O2_RETRAIN", raising=False)
+    monkeypatch.setenv("O2_PREV", str(tmp_path / "missing"))
+    monkeypatch.setenv("O2_WORK", str(tmp_path))
+    monkeypatch.setenv("O2_DATA", str(DATA))  # the cell setdefaults it; monkeypatch restores it
+    ns = {}
+    exec(TRAIN_CONFIG, ns)
+    assert ns["RETRAIN_DETECTION"]

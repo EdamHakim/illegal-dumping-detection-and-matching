@@ -72,3 +72,10 @@ def test_cross_split_pairs_only_train_test():
     assert list(out.columns) == ["train", "test", "cos"]
     assert out[["train", "test"]].values.tolist() == [["vid0001", "vid0401"]]
     assert out.cos.iloc[0] == pytest.approx(1.0, abs=1e-3)
+
+
+def test_folds_reject_a_scene_bigger_than_a_fold():
+    labels, groups = toy_train(80)
+    giant = {c: (0 if i < 30 else g) for i, (c, g) in enumerate(groups.items())}
+    with pytest.raises(ValueError, match="SCENE_THR"):
+        make_folds(labels, giant, k=5)

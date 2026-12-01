@@ -145,7 +145,7 @@ shutil.make_archive(str(WORK / "o2-features"), "zip", FEATURES)
 TRAIN_CONFIG = COMMON_CONFIG + '''\
 FEATURES = Path(os.environ.get("O2_FEATURES", "/kaggle/input/o2-features"))  # output of extract_features.ipynb
 PREV = Path(os.environ.get("O2_PREV", "/kaggle/input/o2-detection"))        # a previous run's detection/ folder
-RETRAIN_DETECTION = os.environ.get("O2_RETRAIN") == "1"  # set True for the first run; False reuses PREV
+RETRAIN_DETECTION = os.environ.get("O2_RETRAIN") == "1" or not PREV.exists()  # False reuses PREV
 SCENE_THR = 0.90          # set by eye from the closest-pairs sheet below
 BACKBONES = ["clip", "videomae"]
 DET = "videomae"          # the detector whose acts the matcher searches
@@ -327,7 +327,7 @@ LANGS = ["en", "fr", "aeb"]
 def sig(x):
     return 1 / (1 + np.exp(-np.asarray(x)))
 def mcfg(pre):
-    return MatchConfig(epochs=MATCH_EPOCHS, pool=4 if pre else 1, pretrain_epochs=QVH_EPOCHS if pre else 0)
+    return MatchConfig(epochs=MATCH_EPOCHS, pool=4, pretrain_epochs=QVH_EPOCHS if pre else 0)  # 2 s acts in both arms, like QVH
 def acts_for(clips, ons, cfg):
     return [pool_steps(a, cfg.pool) if cfg.pool > 1 else a for a in (act_window(cfeats[c], ons[c]) for c in clips)]
 print(len(mfolds), "train clips with complaints;", len(TEST_CLIPS), "test clips")
