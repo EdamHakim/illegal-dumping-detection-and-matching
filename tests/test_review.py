@@ -25,6 +25,7 @@ def test_review_lists_only_test_clips(tmp_path):
     assert (df.ok == "").all()
     page = html.read_text(encoding="utf-8")
     assert "vid0100.jpg" in page and "vid0001" not in page
+    assert page.count("wrong on purpose") == page.count("near_miss_")
 
 
 def test_apply_sets_checked_and_text(tmp_path):

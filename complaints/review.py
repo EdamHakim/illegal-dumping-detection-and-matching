@@ -28,12 +28,16 @@ def build_review(rows, frames_dir, out_dir):
              ".k{color:#666;white-space:nowrap}</style>",
              "<h1>O2 test complaints</h1><p>Edit wording in review.csv; set ok to y, or redraft when a fact is wrong. "
              "Save as <b>CSV UTF-8</b>.</p>"]
+    # near-misses are wrong on purpose; say which detail so the reviewer does not flag it
+    wrong = {(r["clip_id"], r["kind"]): f" (wrong on purpose: {json.dumps(r['old'], ensure_ascii=False)} → {json.dumps(r['new'], ensure_ascii=False)})"
+             for r in test if r["kind"] != "true"}
     for clip, g in df.groupby("clip_id", sort=True):
         src = os.path.relpath(Path(frames_dir) / f"{clip}.jpg", out_dir).replace(os.sep, "/")
         parts.append(f"<section><h2>{clip}</h2><img src='{html.escape(src)}' alt='contact sheet {clip}'>"
                      f"<p class='k'>{html.escape(g["attrs"].iloc[0])}</p><table>")
         for r in g.itertuples():
-            parts.append(f"<tr><td class='k'>{r.kind} · {r.lang}</td><td dir='auto'>{html.escape(r.text)}</td></tr>")
+            note = wrong.get((clip, r.kind), "")
+            parts.append(f"<tr><td class='k'>{r.kind} · {r.lang}{html.escape(note)}</td><td dir='auto'>{html.escape(r.text)}</td></tr>")
         parts.append("</table></section>")
     page = out_dir / "review.html"
     page.write_text("\n".join(parts), encoding="utf-8")
