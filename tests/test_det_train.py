@@ -1,0 +1,81 @@
+import numpy as np
+import pandas as pd
+import pytest
+
+from detection.head import TemporalHead
+from detection.train import (HeadConfig, cross_validate, decide, load_head, predictions_table, save_head,
+                             tune_tau_shift)
+
+NAN = float("nan")
+
+
+def lab(*ids):
+    return pd.DataFrame({"clip_id": list(ids), "split": "train", "label": True, "onset": 1.0, "duration": 1.0})
+
+
+def early_labels():
+    return pd.DataFrame({"clip_id": [f"d{i}" for i in range(6)] + [f"n{i}" for i in range(6)], "split": "train",
+                         "label": [True] * 6 + [False] * 6, "onset": [10.0] * 6 + [NAN] * 6, "duration": 20.0})
+
+
+def early_curves():  # dumping curves rise 1 s before the onset (t = 9 s, step 18); normal curves stay at 0.1
+    out = {}
+    for c in early_labels().clip_id:
+        x = np.full(40, 0.1)
+        if c.startswith("d"):
+            x[18:] = 0.9
+        out[c] = x
+    return out
+
+
+def synthetic(n=60, dim=16, seed=0):
+    rng = np.random.default_rng(seed)
+    direction = rng.normal(size=dim)
+    feats, rows = {}, []
+    for i in range(n):
+        dump = i % 2 == 0
+        steps = 40
+        x = rng.normal(size=(steps, dim)).astype(np.float32)
+        onset = float(rng.integers(4, 14)) if dump else NAN
+        if dump:
+            x[int(onset * 2):] += 2 * direction
+        feats[f"v{i:03d}"] = x
+        rows.append({"clip_id": f"v{i:03d}", "split": "train", "label": dump, "onset": onset, "duration": 20.0,
+                     "event_type": "static dumping" if dump else "normal"})
+    labels = pd.DataFrame(rows)
+    folds = pd.Series(np.arange(n) % 5, index=labels.clip_id.to_numpy())
+    return feats, labels, folds
+
+
+def test_decide():
+    c = np.array([0.1, 0.2, 0.7, 0.9, 0.3])
+    assert decide(c, 0.5, 0.0) == (True, 1.0)
+    assert decide(c, 0.5, -2.0) == (True, 0.0)            # floored at 0
+    ok, on = decide(c, 0.95, 0.0)
+    assert not ok and np.isnan(on)
+
+
+def test_tune_finds_known_shift():
+    tau, shift, f1 = tune_tau_shift(early_curves(), early_labels(), dt=3)
+    assert f1 == 1.0 and 0.1 < tau <= 0.9 and shift == 0.0  # 1 s early is inside dt = 3 already
+
+
+def test_predictions_table_layout():
+    t = predictions_table({"vid0001": np.array([0.2, 0.8])}, lab("vid0001"), 0.5, 0.0)
+    assert list(t.columns) == ["clip_id", "split", "score", "is_dump", "onset"]
+    assert t.iloc[0].score == pytest.approx(0.8) and t.iloc[0].onset == 0.5
+
+
+def test_cv_learns_separable_synthetic():
+    feats, labels, folds = synthetic(n=60, dim=16, seed=0)
+    oof = cross_validate(feats, labels, folds, HeadConfig(hidden=32, epochs=30), "cpu")
+    assert set(oof) == set(labels.clip_id)
+    tau, shift, f1 = tune_tau_shift(oof, labels)
+    assert f1 > 0.8
+
+
+def test_save_load_roundtrip(tmp_path):
+    m = TemporalHead(16, hidden=32)
+    save_head(tmp_path / "h.pt", m, HeadConfig(hidden=32), 0.4, -0.5, 16)
+    m2, cfg, tau, shift = load_head(tmp_path / "h.pt", "cpu")
+    assert (tau, shift, cfg.hidden) == (0.4, -0.5, 32)
