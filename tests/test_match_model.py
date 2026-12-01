@@ -1,0 +1,48 @@
+import numpy as np
+import pytest
+import torch
+
+from matching.model import FusionScorer, contrastive_loss, margin_loss, pad_acts, zero_shot_scores
+from matching.text import load_text, save_text, translate
+
+
+def test_translate_passes_english_through():
+    assert translate(["a tyre"], "en", None, None) == ["a tyre"]
+
+
+def test_text_roundtrip(tmp_path):
+    save_text(tmp_path / "t.npz", ["a|true|1|en", "b|true|1|fr"], np.eye(2, 512))
+    d = load_text(tmp_path / "t.npz")
+    assert d["b|true|1|fr"][1] == 1.0 and d["a|true|1|en"].dtype == np.float32
+
+
+def test_fusion_small_and_shaped():
+    m = FusionScorer()
+    assert sum(p.numel() for p in m.parameters()) < 1_000_000
+    acts, pad = pad_acts([np.random.rand(n, 512) for n in (3, 20, 1, 7, 5)])
+    assert m(torch.randn(3, 512), acts, pad).shape == (3, 5)
+
+
+def test_fusion_pairs_independent_and_padding_invariant():
+    torch.manual_seed(0)
+    m = FusionScorer(dim=16, hidden=32).eval()
+    a = [np.random.rand(4, 16).astype(np.float32), np.random.rand(9, 16).astype(np.float32)]
+    t = torch.randn(2, 16)
+    full = m(t, *pad_acts(a))
+    alone = m(t[:1], *pad_acts(a[:1]))
+    assert torch.allclose(full[0, 0], alone[0, 0], atol=1e-5)
+
+
+def test_margin_loss():
+    assert margin_loss(torch.tensor([3.0]), torch.tensor([[0.0, 2.5]])).item() == pytest.approx(0.25)
+
+
+def test_contrastive_prefers_diagonal():
+    good = contrastive_loss(10 * torch.eye(4), torch.arange(4))
+    bad = contrastive_loss(10 * (1 - torch.eye(4)), torch.arange(4))
+    assert good < 0.01 < bad
+
+
+def test_zero_shot():
+    s = zero_shot_scores(np.eye(2, 4), [np.tile(np.eye(1, 4), (3, 1)), np.tile(np.eye(1, 4, 1), (2, 1))])
+    assert np.allclose(s, np.eye(2))
