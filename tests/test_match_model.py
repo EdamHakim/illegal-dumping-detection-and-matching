@@ -46,3 +46,13 @@ def test_contrastive_prefers_diagonal():
 def test_zero_shot():
     s = zero_shot_scores(np.eye(2, 4), [np.tile(np.eye(1, 4), (3, 1)), np.tile(np.eye(1, 4, 1), (2, 1))])
     assert np.allclose(s, np.eye(2))
+
+
+@pytest.mark.skipif(not isinstance(__import__("huggingface_hub").try_to_load_from_cache(
+    "openai/clip-vit-base-patch32", "config.json"), str), reason="CLIP weights not cached")
+def test_encode_clip_text_real():
+    from detection.backbones import load_clip
+    from matching.text import encode_clip_text
+    m, p = load_clip("cpu")
+    e = encode_clip_text(["a man throws a bag", "a red van"], m, p, "cpu")
+    assert e.shape == (2, 512) and np.allclose(np.linalg.norm(e, axis=1), 1, atol=1e-4)
