@@ -11,14 +11,15 @@ Done: the complaint dataset on MIVIA-IWDD-500, `Data/Module 5/O2/complaints/comp
 Part 2, detection and matching (plans: `docs/plans/2026-12-01-o2-detection-matching-*.md`):
 - `detection/`: frame sampling, frozen CLIP and VideoMAE features, scene-grouped folds, a small temporal head that gives each video a dumping score and an onset, and the contest metrics (Δt = 5 s and 3 s).
 - `matching/`: act windows, text features, the fusion scorer that matches a complaint to an act, its metrics, and `search`.
-- `kaggle/`: the two notebooks, built by `python kaggle/build_notebooks.py` (it skips notebooks that already hold outputs unless `--force`).
+- `kaggle/`: the two notebooks, built by `python kaggle/build_notebooks.py` (it skips notebooks that already hold outputs unless `--force`). Each notebook carries a copy of the modules it needs as `%%writefile` cells, so after changing a module, rebuild the notebooks and import them into Kaggle again.
 
 ## Run on Kaggle
 
-1. Make three private datasets:
-   - `o2-data`: the `MIVIA-IWDD-500/`, `complaints/`, `annotations/` and `features/QVHighlight/` folders of `DATA`;
-   - `o2-code`: this repo, from `git archive -o o2-code.zip HEAD`;
+1. Make two private datasets:
+   - `o2-data`: one zip of the `MIVIA-IWDD-500/`, `complaints/`, `annotations/` and `features/QVHighlight/clip/` folders of `DATA` (Kaggle takes at most 1,000 files per upload);
    - `o2-features`: made in step 2.
+
+   The notebooks find each attached dataset wherever Kaggle mounts it.
 2. Run `kaggle/extract_features.ipynb` on a T4 with internet on; the weights download from Hugging Face. Use "Save & Run All". Download `o2-features.zip`, unzip it into `DATA/features/`, and upload it as `o2-features`.
 3. Run `kaggle/train.ipynb` once with `RETRAIN_DETECTION = True`. Look at the closest-pairs contact sheet; if the scene groups look wrong, change `SCENE_THR` and run again.
 4. Download `WORK/detection/` into `DATA/detection/` and upload it as `o2-detection`. Later runs with `RETRAIN_DETECTION = False` then reuse the frozen detector.

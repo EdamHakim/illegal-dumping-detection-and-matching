@@ -61,6 +61,20 @@ def test_builder_matches_saved(name):
     assert strip(saved) == strip(built)
 
 
+@pytest.mark.parametrize("name", NBS)
+def test_notebook_carries_current_code(name):
+    """Each module the notebooks import is written by a %%writefile cell holding the repo file's current text."""
+    cells = {c.source.partition("\n")[0]: c.source.partition("\n")[2]
+             for c in _code(_nb(name)) if c.source.startswith("%%writefile")}
+    files = ["paths.py", "complaints/__init__.py", "complaints/labels.py",
+             *(p.relative_to(ROOT).as_posix() for d in ("detection", "matching") for p in sorted((ROOT / d).glob("*.py")))]
+    for f in files:
+        if not (ROOT / f).read_text(encoding="utf-8"):
+            continue  # empty __init__.py files are created by the folder cell
+        assert cells.get(f'%%writefile "{{CODE_DIR}}/{f}"') == (ROOT / f).read_text(encoding="utf-8"), f
+    assert not any("o2-code" in c.source or "O2_CODE" in c.source for c in _code(_nb(name)))
+
+
 def _run(name, env, tmp_path):
     nb = nbformat.read(KAGGLE / name, as_version=4)
     old = {k: os.environ.get(k) for k in env}
@@ -77,7 +91,7 @@ def _run(name, env, tmp_path):
 @pytest.mark.skipif(not (DATA.is_dir() and cached("clip") and cached("videomae")), reason="data or weights missing")
 def test_extract_notebook_smoke(tmp_path):
     encoders = ",".join(e for e, ok in (("mclip", cached("mclip")), ("nllb_clip", cached("nllb"))) if ok)
-    _run("extract_features.ipynb", {"O2_DATA": str(DATA), "O2_CODE": str(ROOT), "O2_WORK": str(tmp_path),
+    _run("extract_features.ipynb", {"O2_DATA": str(DATA), "O2_WORK": str(tmp_path),
                                     "O2_SMOKE": "1", "O2_TEXT_ENCODERS": encoders}, tmp_path)
     for bb in ("clip", "videomae"):
         assert len(list((tmp_path / "features/mivia" / bb).glob("*.npz"))) == 2
@@ -122,7 +136,7 @@ def test_train_notebook_smoke(tmp_path):
     if not (KAGGLE / "train.ipynb").exists():
         pytest.fail("train.ipynb not built")
     _synthetic_inputs(tmp_path / "features")
-    _run("train.ipynb", {"O2_DATA": str(DATA), "O2_CODE": str(ROOT), "O2_FEATURES": str(tmp_path / "features"),
+    _run("train.ipynb", {"O2_DATA": str(DATA), "O2_FEATURES": str(tmp_path / "features"),
                          "O2_WORK": str(tmp_path / "work"), "O2_SMOKE": "1", "O2_RETRAIN": "1"}, tmp_path)
     for bb in ("clip", "videomae"):
         assert (tmp_path / f"work/detection/predictions_{bb}.csv").exists()
@@ -143,16 +157,16 @@ def test_train_config_retrains_when_no_previous_detector(tmp_path, monkeypatch):
 def test_config_finds_datasets_wherever_kaggle_mounts_them(tmp_path, monkeypatch):
     from kaggle.build_notebooks import TRAIN_CONFIG
     inp = tmp_path / "input" / "datasets" / "someone"
-    for name, marker in (("o2-code", "paths.py"), ("o2-data", "MIVIA-IWDD-500/x"), ("o2-features", "extract_stats.csv"),
+    for name, marker in (("o2-data", "MIVIA-IWDD-500/x"), ("o2-features", "extract_stats.csv"),
                          ("o2-detection", "cv_videomae.json")):
         (inp / name / marker).parent.mkdir(parents=True, exist_ok=True)
         (inp / name / marker).write_text("")
     monkeypatch.setenv("O2_INPUT", str(tmp_path / "input"))
-    for k in ("O2_DATA", "O2_CODE", "O2_FEATURES", "O2_PREV"):
+    for k in ("O2_DATA", "O2_FEATURES", "O2_PREV"):
         monkeypatch.setenv(k, "")  # recorded first, so monkeypatch restores what the cell sets
         monkeypatch.delenv(k)
     monkeypatch.setenv("O2_WORK", str(tmp_path))
     ns = {}
     exec(TRAIN_CONFIG, ns)
-    assert ns["CODE"] == inp / "o2-code" and os.environ["O2_DATA"] == str(inp / "o2-data")
+    assert os.environ["O2_DATA"] == str(inp / "o2-data")
     assert ns["FEATURES"] == inp / "o2-features" and ns["PREV"] == inp / "o2-detection"

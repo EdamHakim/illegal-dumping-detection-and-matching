@@ -1,6 +1,7 @@
-"""Writes the two Kaggle notebooks from the cell lists below. The notebooks stay thin: logic lives in detection/ and
-matching/. Run `python kaggle/build_notebooks.py` after editing a cell list; `--force` overwrites a notebook that
-already holds outputs (a saved Kaggle run)."""
+"""Writes the two Kaggle notebooks from the cell lists below. Logic lives in detection/ and matching/; each notebook
+carries a copy of those modules as %%writefile cells, so Kaggle needs no code dataset. Run
+`python kaggle/build_notebooks.py` after editing a cell list or a module; `--force` overwrites a notebook that already
+holds outputs (a saved Kaggle run)."""
 import sys
 from pathlib import Path
 
@@ -20,8 +21,6 @@ def find_input(env, marker, name):
     hit = next(INPUT.glob(f"**/{marker}"), None)
     return hit.parent if hit else INPUT / name
 os.environ.setdefault("O2_DATA", str(find_input("O2_DATA", "MIVIA-IWDD-500", "o2-data")))  # MIVIA-IWDD-500/, complaints/, annotations/, features/QVHighlight
-CODE = find_input("O2_CODE", "paths.py", "o2-code")  # this repo, uploaded as a zip
-sys.path.insert(0, str(CODE))
 WORK = Path(os.environ.get("O2_WORK", "/kaggle/working"))
 SMOKE = os.environ.get("O2_SMOKE") == "1"                       # tiny local test run
 SEED = 0
@@ -506,7 +505,32 @@ print("all checks passed")
 '''),
 ]
 
-NOTEBOOKS = {"extract_features.ipynb": lambda: EXTRACT_CELLS, "train.ipynb": lambda: TRAIN_CELLS}
+ROOT = HERE.parent
+CODE_FILES = ["paths.py", "complaints/__init__.py", "complaints/labels.py",
+              *(p.relative_to(ROOT).as_posix() for d in ("detection", "matching") for p in sorted((ROOT / d).glob("*.py")))]
+
+
+def code_cells():
+    """The modules the notebooks import, written into WORK/o2_code by %%writefile cells (read fresh at build time)."""
+    return [("md", "## Code\n\nThese cells write the project's modules into the working folder. They are copied from "
+                   "the repo by `kaggle/build_notebooks.py`: edit the repo and rebuild, not these cells."),
+            ("code", '''\
+CODE_DIR = (WORK / "o2_code").as_posix()
+for d in ("complaints", "detection", "matching"):
+    Path(CODE_DIR, d).mkdir(parents=True, exist_ok=True)
+    Path(CODE_DIR, d, "__init__.py").touch()  # empty files: %%writefile refuses an empty cell
+'''),
+            *(("code", f'%%writefile "{{CODE_DIR}}/{f}"\n' + text) for f in CODE_FILES
+              if (text := (ROOT / f).read_text(encoding="utf-8"))),
+            ("code", "import importlib\nsys.path.insert(0, CODE_DIR)\nimportlib.invalidate_caches()\n")]
+
+
+def with_code(cells):
+    i = next(i for i, (kind, _) in enumerate(cells) if kind == "code") + 1  # right after the config cell
+    return cells[:i] + code_cells() + cells[i:]
+
+
+NOTEBOOKS = {"extract_features.ipynb": lambda: with_code(EXTRACT_CELLS), "train.ipynb": lambda: with_code(TRAIN_CELLS)}
 
 
 def build(name, cells):
