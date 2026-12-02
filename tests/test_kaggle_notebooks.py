@@ -156,6 +156,26 @@ def test_train_config_retrains_when_no_previous_detector(tmp_path, monkeypatch):
     assert ns["RETRAIN_DETECTION"]
 
 
+def test_qvh_cell_encodes_query_column(tmp_path):
+    """Runs the QVHighlights cell with stand-in encoders, which the smoke run skips when no text model is cached."""
+    import pandas as pd
+    from kaggle.build_notebooks import EXTRACT_CELLS
+    from matching.text import load_text, save_text
+    ann = tmp_path / "annotations/moment_detr/data"
+    ann.mkdir(parents=True)
+    for s in ("train", "val"):
+        pd.DataFrame({"qid": [1, 2], "query": ["a man dumps a bag", "a red car"]}).to_json(
+            ann / f"highlight_{s}_release.jsonl", orient="records", lines=True)
+    seen = []
+    enc = lambda texts, *a: seen.extend(texts) or np.ones((len(texts), 4))
+    ns = {"pd": pd, "DATA": tmp_path, "TEXT": tmp_path, "LIMIT": None, "TEXT_ENCODERS": ["mclip", "nllb_clip"],
+          "save_text": save_text, "encode_mclip": enc, "encode_clip_text": enc,
+          "st_model": None, "cm": None, "cp": None, "DEVICE": "cpu"}
+    exec(next(src for kind, src in EXTRACT_CELLS if kind == "code" and "highlight_" in src), ns)
+    assert seen[:2] == ["a man dumps a bag", "a red car"]
+    assert len(load_text(tmp_path / "text_qvh_mclip.npz")) == 2
+
+
 def test_config_finds_datasets_wherever_kaggle_mounts_them(tmp_path, monkeypatch):
     from kaggle.build_notebooks import TRAIN_CONFIG
     inp = tmp_path / "input" / "datasets" / "someone"

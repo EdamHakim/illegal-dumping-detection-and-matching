@@ -159,9 +159,9 @@ if LIMIT:
     qvh = qvh.head(5)
 qkeys = qvh.qid.astype(str).tolist()
 if "mclip" in TEXT_ENCODERS:
-    save_text(TEXT / "text_qvh_mclip.npz", qkeys, encode_mclip(list(qvh.query), st_model))
+    save_text(TEXT / "text_qvh_mclip.npz", qkeys, encode_mclip(list(qvh["query"]), st_model))
 if "nllb_clip" in TEXT_ENCODERS:
-    save_text(TEXT / "text_qvh_clip.npz", qkeys, encode_clip_text(list(qvh.query), cm, cp, DEVICE))
+    save_text(TEXT / "text_qvh_clip.npz", qkeys, encode_clip_text(list(qvh["query"]), cm, cp, DEVICE))
 print(len(qkeys), "queries")
 '''),
     ("md", "## Output check and archive\n\nChecks that every video has a feature file for each backbone and every "
