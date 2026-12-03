@@ -194,6 +194,7 @@ TEXT_ENCODERS = ["mclip", "nllb_clip"]   # add "mclip_xlmr" if it was extracted
 MAIN_TEXT = "mclip"
 QVH_PRETRAIN = [False, True]
 MATCH_EPOCHS, QVH_EPOCHS = 60, 10
+ALPHAS = (0.25, 0.5, 1.0)   # strengths of the matcher's learned correction (0 = zero-shot)
 FOLDS, BOOT = 5, 2000
 LEAK = ["vid0359", "vid0395"]
 if SMOKE:
@@ -215,6 +216,10 @@ import numpy as np, pandas as pd, matplotlib.pyplot as plt
 from IPython.display import Image
 from sklearn.metrics import balanced_accuracy_score
 labels = load_labels()
+real = np.array([video_meta(p)[2] for p in labels.video_path])  # a few annotations overstate the file's length
+off = np.abs(real - labels.duration.to_numpy()) > 1
+print("annotation duration differs from the video file for", list(labels.clip_id[off]), "- using the file's")
+labels["duration"] = real
 train, test = labels[labels.split == "train"], labels[labels.split == "test"]
 feats = {bb: {c: load_features(FEATURES / "mivia" / bb, c) for c in labels.clip_id} for bb in BACKBONES}
 for bb in BACKBONES:
@@ -347,8 +352,11 @@ for ax, (c, kind) in zip(axes[0], picks):
     ax.set_title(f"{c} ({kind})", fontsize=8); ax.set_ylim(0, 1); ax.set_xlabel("s")
 plt.tight_layout(); plt.show()
 '''),
-    ("md", "# Part 2: complaint matching\n\nAn act is the CLIP steps from onset − 2 s to onset + 8 s. The fusion "
-           "model is trained on the 198 train dumping clips with complaints, on the same scene-grouped folds."),
+    ("md", "# Part 2: complaint matching\n\nAn act is the CLIP steps from onset − 2 s to onset + 8 s. The matcher "
+           "scores a complaint against an act by CLIP cosine similarity plus a trained correction: a small text "
+           "adapter and an attention over the act's steps. Both start as \"no change\", so before training the "
+           "matcher *is* zero-shot. It is trained on the 198 train dumping clips with complaints, on the same "
+           "scene-grouped folds."),
     ("code", '''\
 comp = load_complaints(DATA / "complaints" / "complaints.jsonl")
 ctrain, ctest = comp[comp.split == "train"], comp[comp.split == "test"]
@@ -370,13 +378,15 @@ print(len(mfolds), "train clips with complaints;", len(TEST_CLIPS), "test clips"
 '''),
     ("md", "## Cross-validation: text encoder and QVHighlights pretraining\n\nRecall@1 per language: how often the "
            "right clip ranks first among the held-out fold's clips. Zero-shot is plain cosine similarity with no "
-           "training, the reference to beat. QVHighlights pretraining is kept only where it raises R@1."),
+           "training, the reference to beat. `alpha` is how much of the learned correction is used (each fold model is "
+           "trained once and scored at every `alpha`); the best mean R@1 is kept. QVHighlights pretraining is kept "
+           "only where it raises R@1."),
     ("code", '''\
 def r1_by_lang(d, col="score"):
     t = d[d.kind == "true"]
     top = t.loc[t.groupby("query")[col].idxmax()]
     return (top.candidate == top.clip_id).groupby(top.lang).mean()
-pretrained, oofs, cv = {}, {}, {}
+pretrained, oofs, cv, ALPHA_OF = {}, {}, {}, {}
 if True in QVH_PRETRAIN:
     qvh = qvh_pairs(DATA / "annotations/moment_detr/data/highlight_train_release.jsonl", DATA / "features/QVHighlight/clip")
 for e in TEXT_ENCODERS:
@@ -386,9 +396,14 @@ for e in TEXT_ENCODERS:
         cfg = mcfg(pre)
         if pre:
             pretrained[e] = pretrain_qvh(qvh, load_text(FEATURES / "text" / f"{QVH_TEXT[e]}.npz"), cfg, DEVICE, SEED)
-        oofs[(e, pre)] = cross_validate_matcher(cfeats, onsets, texts[e], ctrain, mfolds, cfg, DEVICE, SEED,
-                                                (lambda e=e: pretrained[e]) if pre else None)
-        cv[(e, "qvh" if pre else "mivia only")] = r1_by_lang(oofs[(e, pre)])
+        oof = cross_validate_matcher(cfeats, onsets, texts[e], ctrain, mfolds, cfg, DEVICE, SEED,
+                                     (lambda e=e: pretrained[e]) if pre else None, alphas=ALPHAS)
+        arm = "qvh" if pre else "mivia only"
+        for a in ALPHAS:
+            cv[(e, f"{arm} alpha={a}")] = r1_by_lang(oof[oof.alpha == a])
+        ALPHA_OF[(e, pre)] = max(ALPHAS, key=lambda a: cv[(e, f"{arm} alpha={a}")].mean())
+        oofs[(e, pre)] = oof[oof.alpha == ALPHA_OF[(e, pre)]]
+        cv[(e, arm)] = cv[(e, f"{arm} alpha={ALPHA_OF[(e, pre)]}")]
     zs = []
     for k in sorted(mfolds.unique()):
         fc = list(mfolds.index[mfolds == k])
@@ -400,7 +415,9 @@ print("Out-of-fold Recall@1 by language (chance ≈ 1 / clips per fold)")
 display(pd.DataFrame(cv).T.round(3))
 PRE = {e: max((p for p in QVH_PRETRAIN if (e, p) in oofs), key=lambda p: cv[(e, "qvh" if p else "mivia only")].mean())
        for e in TEXT_ENCODERS}
+ALPHA = {e: ALPHA_OF[(e, PRE[e])] for e in TEXT_ENCODERS}
 print("QVHighlights pretraining kept:", PRE)
+print("Correction strength alpha kept:", ALPHA)
 '''),
     ("md", "## Search score and per-language yes/no thresholds\n\nSearch score = match probability, or match × "
            "detection probability; cross-validation keeps the better one. Near-miss complaints should get \"no\"."),
@@ -431,7 +448,10 @@ display(pd.DataFrame(THR).round(3))
     ("code", '''\
 final = {e: fit_matcher(cfeats, onsets, texts[e], ctrain, list(mfolds.index), mcfg(PRE[e]), DEVICE, SEED,
                         pretrained.get(e) if PRE[e] else None) for e in TEXT_ENCODERS}
-CHOICES = {e: {"qvh": bool(PRE[e]), "use_det": bool(USE_DET[e]), "thresholds": THR[e]} for e in TEXT_ENCODERS}
+for e in TEXT_ENCODERS:
+    final[e].alpha = ALPHA[e]
+CHOICES = {e: {"qvh": bool(PRE[e]), "alpha": ALPHA[e], "use_det": bool(USE_DET[e]), "thresholds": THR[e]}
+           for e in TEXT_ENCODERS}
 (WORK / "matching_choices.json").write_text(json.dumps(CHOICES, indent=1))  # fixed before any test cell runs
 tq = ctest[ctest.kind == "true"].reset_index(drop=True)
 true_idx = tq.clip_id.map({c: i for i, c in enumerate(TEST_CLIPS)}).to_numpy()

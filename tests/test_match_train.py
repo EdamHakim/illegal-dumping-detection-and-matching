@@ -68,6 +68,14 @@ def test_matcher_learns_synthetic():
     assert set(nm.kind) == {"near_miss_1", "near_miss_2"}
 
 
+def test_cv_scores_each_alpha():
+    feats, onsets, texts, comp, folds = synthetic_match(n_clips=8, seed=1)
+    oof = cross_validate_matcher(feats, onsets, texts, comp, folds, MatchConfig(hidden=16, epochs=2, batch=4),
+                                 "cpu", alphas=(0.0, 1.0))
+    assert set(oof.alpha) == {0.0, 1.0}
+    assert (oof.alpha == 0.0).sum() == (oof.alpha == 1.0).sum()
+
+
 def test_search_sorted_and_threshold():
     m = FusionScorer(dim=8, hidden=16).eval()
     cand = pd.DataFrame({"clip_id": ["a", "b"], "onset": [3.0, 7.0], "det_prob": [1.0, 0.0]})

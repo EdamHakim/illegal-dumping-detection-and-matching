@@ -1,4 +1,11 @@
-"""Fusion scorer: the complaint embedding attends over an act's frame steps and gives one match logit."""
+"""Fusion scorer: CLIP cosine between the complaint and an act, plus a trained correction that starts at zero.
+
+A text adapter nudges the complaint embedding and the complaint attends over the act's frame steps. Both start
+as "no change" (uniform attention = the mean of the steps), so an untrained model, or `alpha = 0`, scores exactly
+like zero-shot; `alpha` sets how much of the learned correction is used at inference.
+"""
+import math
+
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -6,22 +13,27 @@ from torch import nn
 
 
 class FusionScorer(nn.Module):
-    def __init__(self, dim=512, hidden=256, heads=4, dropout=0.1):
+    def __init__(self, dim=512, hidden=256, dropout=0.1):
         super().__init__()
-        self.q = nn.Linear(dim, hidden)
-        self.kv = nn.Sequential(nn.LayerNorm(dim), nn.Linear(dim, hidden))
-        self.t = nn.Linear(dim, hidden)
-        self.attn = nn.MultiheadAttention(hidden, heads, dropout=dropout, batch_first=True)
-        self.mlp = nn.Sequential(nn.Linear(3 * hidden, hidden), nn.GELU(), nn.Dropout(dropout), nn.Linear(hidden, 1))
+        self.adapter = nn.Sequential(nn.Linear(dim, hidden), nn.GELU(), nn.Dropout(dropout), nn.Linear(hidden, dim))
+        nn.init.zeros_(self.adapter[-1].weight)
+        nn.init.zeros_(self.adapter[-1].bias)
+        self.q = nn.Linear(dim, hidden, bias=False)
+        nn.init.zeros_(self.q.weight)
+        self.k = nn.Linear(dim, hidden, bias=False)
+        self.log_scale = nn.Parameter(torch.tensor(math.log(10.0)))
+        self.alpha = 1.0
+
+    @property
+    def scale(self):
+        return self.log_scale.exp().clamp(max=100.0)  # bounded so sigmoid(score) never saturates everywhere
 
     def forward(self, text, acts, pad):
-        Q, (A, T, _) = len(text), acts.shape
-        q = self.q(text)[:, None, None, :].expand(Q, A, 1, -1).reshape(Q * A, 1, -1)
-        kv = self.kv(acts)[None].expand(Q, A, T, -1).reshape(Q * A, T, -1)
-        att, _ = self.attn(q, kv, kv, key_padding_mask=pad[None].expand(Q, A, T).reshape(Q * A, T))
-        att = att.reshape(Q, A, -1)
-        t = self.t(text)[:, None, :].expand(Q, A, -1)
-        return self.mlp(torch.cat([att, t, att * t], -1)).squeeze(-1)
+        t = F.normalize(text + self.alpha * self.adapter(text), dim=-1)                       # Q,D
+        logit = self.alpha * torch.einsum("qh,ath->qat", self.q(t), self.k(acts)) / self.k.out_features ** 0.5
+        w = logit.masked_fill(pad[None], float("-inf")).softmax(-1)                             # Q,A,T
+        pooled = F.normalize(torch.einsum("qat,atd->qad", w, acts), dim=-1)
+        return self.scale * (t[:, None] * pooled).sum(-1)
 
 
 def pad_acts(acts):

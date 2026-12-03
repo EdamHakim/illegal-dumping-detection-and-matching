@@ -95,7 +95,7 @@ def score(model, text, acts, device, chunk=64):
     return torch.cat([model(text[i:i + chunk], x, pad) for i in range(0, len(text), chunk)]).cpu().numpy()
 
 
-def cross_validate_matcher(feats, onsets, texts, complaints, folds, cfg, device, seed=0, init_fn=None):
+def cross_validate_matcher(feats, onsets, texts, complaints, folds, cfg, device, seed=0, init_fn=None, alphas=(1.0,)):
     with_text = set(complaints.clip_id)  # vid0340/vid0358 and normal videos have no complaints
     out = []
     for k in sorted(folds.unique()):
@@ -106,10 +106,14 @@ def cross_validate_matcher(feats, onsets, texts, complaints, folds, cfg, device,
         model = fit_matcher(feats, onsets, texts, complaints, tr, cfg, device, seed,
                             init_fn() if init_fn else None)
         q = complaints[complaints.clip_id.isin(te)]
-        s = score(model, np.stack([texts[key] for key in q.key]), [_act(feats[c], onsets[c], cfg) for c in te], device)
-        for i, r in enumerate(q.itertuples()):
-            out += [(r.key, r.clip_id, r.lang, r.kind, c, float(s[i, j])) for j, c in enumerate(te)]
-    return pd.DataFrame(out, columns=["query", "clip_id", "lang", "kind", "candidate", "score"])
+        tx, acts = np.stack([texts[key] for key in q.key]), [_act(feats[c], onsets[c], cfg) for c in te]
+        for a in alphas:  # one fit per fold; alpha only changes inference
+            model.alpha = a
+            s = score(model, tx, acts, device)
+            for i, r in enumerate(q.itertuples()):
+                out += [(r.key, r.clip_id, r.lang, r.kind, c, float(s[i, j]), a) for j, c in enumerate(te)]
+        model.alpha = 1.0
+    return pd.DataFrame(out, columns=["query", "clip_id", "lang", "kind", "candidate", "score", "alpha"])
 
 
 def search(text_emb, lang, model, candidates, acts, thresholds, device, use_det=True):

@@ -33,6 +33,37 @@ def test_fusion_pairs_independent_and_padding_invariant():
     assert torch.allclose(full[0, 0], alone[0, 0], atol=1e-5)
 
 
+def _acts(rng, dim=16):
+    return [rng.random((n, dim)).astype(np.float32) for n in (4, 9, 1)]
+
+
+def test_untrained_scorer_is_zero_shot():
+    rng = np.random.default_rng(0)
+    a, t = _acts(rng), rng.normal(size=(3, 16)).astype(np.float32)
+    m = FusionScorer(dim=16, hidden=32).eval()
+    s = m(torch.as_tensor(t), *pad_acts(a)).detach().numpy()
+    assert np.allclose(s, 10 * zero_shot_scores(t, a), atol=1e-4)
+
+
+def test_alpha_zero_is_zero_shot_after_training_step():
+    rng = np.random.default_rng(0)
+    a, t = _acts(rng), torch.randn(3, 16)
+    m = FusionScorer(dim=16, hidden=32)
+    m(t, *pad_acts(a)).sum().backward()
+    torch.optim.SGD(m.parameters(), lr=1.0).step()
+    m.eval()
+    m.alpha = 0.0
+    s = m(t, *pad_acts(a)).detach().numpy()
+    assert np.allclose(s, m.scale.item() * zero_shot_scores(t.numpy(), a), atol=1e-4)
+
+
+def test_scale_clamped():
+    m = FusionScorer(dim=16, hidden=32)
+    with torch.no_grad():
+        m.log_scale.fill_(10.0)
+    assert m.scale.item() <= 100.0
+
+
 def test_margin_loss():
     assert margin_loss(torch.tensor([3.0]), torch.tensor([[0.0, 2.5]])).item() == pytest.approx(0.25)
 

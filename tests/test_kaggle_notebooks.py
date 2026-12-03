@@ -1,4 +1,5 @@
 import ast
+import json
 import re
 import os
 from pathlib import Path
@@ -107,7 +108,7 @@ def _synthetic_inputs(root):
     """Features and text features for every real clip and complaint key, with signal the notebook can learn."""
     import pandas as pd
     from complaints.labels import load_labels
-    from detection.sampling import save_features, step_times
+    from detection.sampling import save_features, step_times, video_meta
     from matching.data import load_complaints
     from matching.text import save_text
     rng = np.random.default_rng(0)
@@ -117,7 +118,8 @@ def _synthetic_inputs(root):
     for r in labels.itertuples():
         clip_dir[r.clip_id] = rng.normal(size=512)
         for bb, dim in (("clip", 512), ("videomae", 768)):
-            x = rng.normal(scale=0.5, size=(len(step_times(r.duration)), dim))
+            # the real file length, as extraction uses: two annotations overstate it (vid0011, vid0462)
+            x = rng.normal(scale=0.5, size=(len(step_times(video_meta(r.video_path)[2])), dim))
             if r.label:
                 k = int(r.onset * 2)
                 x[k:] += 2 * dump[bb]
@@ -142,7 +144,8 @@ def test_train_notebook_smoke(tmp_path):
                          "O2_WORK": str(tmp_path / "work"), "O2_SMOKE": "1", "O2_RETRAIN": "1"}, tmp_path)
     for bb in ("clip", "videomae"):
         assert (tmp_path / f"work/detection/predictions_{bb}.csv").exists()
-    assert (tmp_path / "work/matching_choices.json").exists()
+    ch = json.loads((tmp_path / "work/matching_choices.json").read_text())
+    assert all(v["alpha"] in (0.25, 0.5, 1.0) for v in ch.values())
 
 
 def test_train_config_retrains_when_no_previous_detector(tmp_path, monkeypatch):
