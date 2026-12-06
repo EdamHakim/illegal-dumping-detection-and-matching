@@ -477,8 +477,8 @@ assert not set(TEST_CLIPS) & set(ctrain.clip_id)
 mfolds = folds[folds.index.isin(ctrain.clip_id)]
 nmk = near_miss_keys(comp)
 LANGS = ["en", "fr", "aeb"]
-def mcfg(pre):
-    return MatchConfig(epochs=MATCH_EPOCHS, pool=4, pretrain_epochs=QVH_EPOCHS if pre else 0)  # 2 s acts in both arms, like QVH
+def mcfg(pre, arm="mid"):
+    return MatchConfig(epochs=MATCH_EPOCHS, pool=4, pretrain_epochs=QVH_EPOCHS if pre else 0, fusion=arm)  # 2 s acts in both arms, like QVH
 def acts_for(clips, ons, cfg):
     return [pool_steps(a, cfg.pool) if cfg.pool > 1 else a for a in (act_window(cfeats[c], ons[c]) for c in clips)]
 print(len(mfolds), "train clips with complaints;", len(TEST_CLIPS), "test clips")
@@ -543,6 +543,49 @@ print("Correction strength alpha kept:", ALPHA)
 MAIN_TEXT = max(TEXT_ENCODERS, key=lambda e: cv[(e, "qvh" if PRE[e] else "mivia only")].mean())
 print("Main text encoder (best mean OOF R@1):", MAIN_TEXT)
 '''),
+    ("md", "## Where text and video meet\n\nThe matcher above is one of three stages at which the complaint and "
+           "the act can be fused. They are compared here on `MAIN_TEXT` at equal conditions: no QVHighlights "
+           "pretraining, the same `MatchConfig` (epochs, learning rate, batch, losses, pooling), each arm at its own "
+           "best `alpha`. All three start exactly at zero-shot CLIP (scale × cosine between the complaint and the "
+           "act's mean step) and learn a correction that starts at zero, so a difference measures the fusion stage, "
+           "not the starting point.\n\n"
+           "- **late** (two towers): the text adapter only; text and video meet at the final cosine.\n"
+           "- **mid** (the matcher above): the text adapter plus text-guided attention over the act's steps. Its "
+           "out-of-fold run is the \"mivia only\" one above, reused.\n"
+           "- **early** (joint transformer): one transformer layer (width 128, 4 heads) reads the complaint token and "
+           "the act's steps together; a read-out on the complaint token adds the correction.\n\n"
+           "The arm with the best mean out-of-fold R@1 is deployed for `MAIN_TEXT`. If mid wins, QVHighlights "
+           "pretraining stays where the cross-validation above kept it; if late or early wins, that arm is deployed "
+           "without it. The other encoders keep mid. The choices are sequential (encoder, then fusion stage, then "
+           "the search score and thresholds below). Two caveats: `MAIN_TEXT` was chosen with the mid arm, which "
+           "flatters mid a little on that encoder; and the joint transformer may be undertrained at the shared "
+           "budget (it starts at zero-shot, so the worst case is staying near zero-shot)."),
+    ("code", '''\
+FUSIONS = ["late", "mid", "early"]
+fus_oof, FUS_ALPHA = {"mid": oofs[(MAIN_TEXT, False)]}, {"mid": ALPHA_OF[(MAIN_TEXT, False)]}
+for arm in ("late", "early"):
+    oof = cross_validate_matcher(cfeats, onsets, texts[MAIN_TEXT], ctrain, mfolds, mcfg(False, arm), DEVICE, SEED,
+                                 alphas=ALPHAS)
+    FUS_ALPHA[arm] = max(ALPHAS, key=lambda a: r1_by_lang(oof[oof.alpha == a]).mean())
+    fus_oof[arm] = oof[oof.alpha == FUS_ALPHA[arm]]
+dim = len(next(iter(texts[MAIN_TEXT].values())))
+fus = pd.DataFrame({a: r1_by_lang(fus_oof[a]) for a in FUSIONS}).T
+fus["mean"] = fus.mean(1)
+fus["alpha"] = pd.Series(FUS_ALPHA)
+fus["params"] = pd.Series({a: trainable_params(_new(dim, mcfg(False, a), "cpu", None)) for a in FUSIONS})
+print("Out-of-fold Recall@1 by fusion stage,", MAIN_TEXT, "without QVHighlights")
+display(fus.round(3))
+WIN = max(FUSIONS, key=lambda a: r1_by_lang(fus_oof[a]).mean())
+if SMOKE:
+    WIN = "early"  # the small local run exercises a non-default winner end to end
+    print("smoke run: winner forced to", WIN)
+ARM = {e: "mid" for e in TEXT_ENCODERS}
+ARM[MAIN_TEXT] = WIN
+OOF = {e: oofs[(e, PRE[e])] for e in TEXT_ENCODERS}
+if WIN != "mid":
+    PRE[MAIN_TEXT], ALPHA[MAIN_TEXT], OOF[MAIN_TEXT] = False, FUS_ALPHA[WIN], fus_oof[WIN]
+print("Fusion stage deployed for", MAIN_TEXT, "(best mean OOF R@1):", WIN)
+'''),
     ("md", "## Search score and per-language yes/no thresholds\n\nThe search score is the matcher's raw score "
            "(scale × cosine; a sigmoid of it saturates near 1 and leaves no room for a threshold), optionally plus "
            "log(detection probability); cross-validation keeps the better one. The yes/no answer is about the "
@@ -559,7 +602,7 @@ def evaluate(d):
     return r1_by_lang(d, "p").mean(), balanced_accuracy_score(t.correct, yes), thr
 USE_DET, THR, rows = {}, {}, []
 for e in TEXT_ENCODERS:
-    res = {u: evaluate(with_p(oofs[(e, PRE[e])], u)) for u in (False, True)}
+    res = {u: evaluate(with_p(OOF[e], u)) for u in (False, True)}
     for u, (r1, ba, _) in res.items():
         rows.append({"encoder": e, "score": "match + log detection" if u else "match", "OOF R@1": r1, "top-1 yes/no bal. acc": ba})
     USE_DET[e] = res[True][0] + res[True][1] > res[False][0] + res[False][1]
@@ -574,12 +617,13 @@ display(pd.DataFrame(THR).round(3))
            "to every test complaint, near-misses included: \"yes\" is right when the top clip is the true one, "
            "\"no\" is right otherwise."),
     ("code", '''\
-final = {e: fit_matcher(cfeats, onsets, texts[e], ctrain, list(mfolds.index), mcfg(PRE[e]), DEVICE, SEED,
+final = {e: fit_matcher(cfeats, onsets, texts[e], ctrain, list(mfolds.index), mcfg(PRE[e], ARM[e]), DEVICE, SEED,
                         pretrained.get(e) if PRE[e] else None) for e in TEXT_ENCODERS}
 for e in TEXT_ENCODERS:
     final[e].alpha = ALPHA[e]
 CHOICES = {"main_text": MAIN_TEXT, "det": DET,
-           "encoders": {e: {"qvh": bool(PRE[e]), "alpha": ALPHA[e], "use_det": bool(USE_DET[e]), "thresholds": THR[e]}
+           "encoders": {e: {"qvh": bool(PRE[e]), "fusion": ARM[e], "alpha": ALPHA[e], "use_det": bool(USE_DET[e]),
+                            "thresholds": THR[e]}
                         for e in TEXT_ENCODERS}}
 (WORK / "matching_choices.json").write_text(json.dumps(CHOICES, indent=1))  # fixed before any test cell runs
 aq = ctest.reset_index(drop=True)            # true and near-miss complaints
@@ -588,7 +632,7 @@ tq = aq[is_true].reset_index(drop=True)
 true_idx = tq.clip_id.map({c: i for i, c in enumerate(TEST_CLIPS)}).to_numpy()
 det_test = preds[DET]["score"]
 def test_scores(model, e):
-    s = score(model, np.stack([texts[e][k] for k in aq.key]), acts_for(TEST_CLIPS, onsets, mcfg(PRE[e])), DEVICE)
+    s = score(model, np.stack([texts[e][k] for k in aq.key]), acts_for(TEST_CLIPS, onsets, mcfg(PRE[e], ARM[e])), DEVICE)
     return combine_det(s, det_test.loc[TEST_CLIPS].to_numpy()[None]) if USE_DET[e] else s
 scores, yn_rows = {}, []
 for e in TEXT_ENCODERS:
@@ -614,19 +658,62 @@ display(pd.DataFrame(yn_rows).round(3))
     ("md", "## Near-miss complaints\n\nEach near-miss describes the right clip with one detail wrong. Pairwise "
            "accuracy: how often the true complaint outscores its near-misses (0.5 = chance)."),
     ("code", '''\
+def nm_scores(model, e, l, cfg):
+    q = tq[tq.lang == l]
+    tr_, nr_ = [], []
+    for r in q.itertuples():
+        ks = [r.key] + nmk[(r.clip_id, l)][:2]
+        s = score(model, np.stack([texts[e][k] for k in ks]), acts_for([r.clip_id], onsets, cfg), DEVICE)[:, 0]
+        tr_.append(s[0]); nr_.append(s[1:3])
+    return q.clip_id.to_numpy(), np.array(tr_), np.array(nr_)
 NM, nm_rows = {}, []
 for e in TEXT_ENCODERS:
     for l in LANGS:
-        q = tq[tq.lang == l]
-        tr_, nr_ = [], []
-        for r in q.itertuples():
-            ks = [r.key] + nmk[(r.clip_id, l)][:2]
-            s = score(final[e], np.stack([texts[e][k] for k in ks]), acts_for([r.clip_id], onsets, mcfg(PRE[e])), DEVICE)[:, 0]
-            tr_.append(s[0]); nr_.append(s[1:3])
-        tr_, nr_ = np.array(tr_), np.array(nr_)
-        NM[(e, l)] = (q.clip_id.to_numpy(), tr_, nr_)
-        nm_rows.append({"model": e, "lang": l, "pairwise acc": pairwise_acc(tr_, nr_)})
+        NM[(e, l)] = nm_scores(final[e], e, l, mcfg(PRE[e], ARM[e]))
+        nm_rows.append({"model": e, "lang": l, "pairwise acc": pairwise_acc(*NM[(e, l)][1:])})
 display(pd.DataFrame(nm_rows).round(3))
+'''),
+    ("md", "## Fusion stages on the test clips\n\nThe three text–video arms are refitted on all 198 train clips "
+           "for `MAIN_TEXT`, without QVHighlights, each at its own `alpha`. Scores are the raw matcher scores with "
+           "no detector term, so only the fusion stage differs. The paired bootstrap of R@1 runs per language over "
+           "the 50 test clips and over the train clips' out-of-fold scores: 3 pairs per language, each interval on "
+           "its own, without multiple-comparison correction. Out-of-fold R@1 ranks among a fold's ~40 clips and "
+           "test R@1 among 50, so the values are not comparable across the two; the paired differences are. The "
+           "seed spread refits every arm with each seed in `SEEDS`."),
+    ("code", '''\
+tkeys, tacts = np.stack([texts[MAIN_TEXT][k] for k in tq.key]), acts_for(TEST_CLIPS, onsets, mcfg(False))
+fus_models, test_hits, rows = {}, {}, []
+for a in FUSIONS:
+    for s_ in SEEDS:
+        m = fit_matcher(cfeats, onsets, texts[MAIN_TEXT], ctrain, list(mfolds.index), mcfg(False, a), DEVICE, s_)
+        m.alpha = FUS_ALPHA[a]
+        hit = (per_query_ranks(score(m, tkeys, tacts, DEVICE), true_idx) == 1).astype(float)
+        if s_ == SEEDS[0]:
+            fus_models[a] = m
+            test_hits[a] = pd.Series(hit).groupby([tq.clip_id.to_numpy(), tq.lang.to_numpy()]).mean()
+        rows += [{"arm": a, "seed": s_, "lang": l, "R@1": hit[(tq.lang == l).to_numpy()].mean()} for l in LANGS]
+tab = [{"arm": a, "lang": l, "test R@1": test_hits[a].xs(l, level=1).mean(),
+        "pairwise acc": pairwise_acc(*nm_scores(fus_models[a], MAIN_TEXT, l, mcfg(False, a))[1:])}
+       for a in FUSIONS for l in LANGS]
+display(pd.DataFrame(tab).pivot(index="arm", columns="lang").round(3))
+def oof_hits(d):  # per (clip, lang): mean top-1 hit over that clip's true queries
+    t = d[d.kind == "true"]
+    top = t.loc[t.groupby("query").score.idxmax()]
+    return (top.candidate == top.clip_id).astype(float).groupby([top.clip_id, top.lang]).mean()
+def fusion_boot(hits, tag):
+    out = []
+    for l in LANGS:
+        clips = hits["mid"].xs(l, level=1).index
+        st = {a: (lambda h: lambda i: h[i].mean())(hits[a].xs(l, level=1).loc[clips].to_numpy()) for a in FUSIONS}
+        for a, b in (("mid", "late"), ("mid", "early"), ("early", "late")):
+            d, lo, hi = bootstrap_diff(st[a], st[b], len(clips), BOOT, SEED)
+            out.append({"set": tag, "lang": l, "pair": f"{a} - {b}", "R@1 diff": d, "95% lo": lo, "95% hi": hi,
+                        "verdict": "beats" if lo > 0 else "worse" if hi < 0 else "not distinguishable"})
+    return out
+display(pd.DataFrame(fusion_boot(test_hits, f"test, {len(TEST_CLIPS)} clips")
+                     + fusion_boot({a: oof_hits(fus_oof[a]) for a in FUSIONS}, f"out-of-fold, {len(mfolds)} clips")).round(3))
+print("Seed spread of test R@1")
+display(pd.DataFrame(rows).groupby(["arm", "lang"])["R@1"].agg(["mean", "std", "min", "max"]).unstack("lang").round(3))
 '''),
     ("md", "## End to end: search the detector's acts on all 100 test videos\n\nFalse detections on normal videos "
            "are candidates too; missed acts cannot be found. A query succeeds when the top act is the right video "
@@ -638,7 +725,7 @@ cand = pd.DataFrame({"clip_id": dt_.index, "onset": dt_.onset.to_numpy(), "det_p
 gt = pd.DataFrame({"query": tq.key, "clip_id": tq.clip_id, "onset": tq.clip_id.map(onsets)})
 e2e = {}
 for e in TEXT_ENCODERS:
-    acts = acts_for(list(cand.clip_id), dict(zip(cand.clip_id, cand.onset)), mcfg(PRE[e]))
+    acts = acts_for(list(cand.clip_id), dict(zip(cand.clip_id, cand.onset)), mcfg(PRE[e], ARM[e]))
     tops = []
     for r in tq.itertuples():
         tb, _ = search(texts[e][r.key], r.lang, final[e], cand, acts, THR[e], DEVICE, USE_DET[e])
@@ -650,7 +737,8 @@ display(pd.DataFrame({e: pd.Series(h).groupby(tq.lang.to_numpy()).mean() for e, 
 '''),
     ("md", "## Bootstrap over test clips\n\n95 % intervals for the main claims, with and without the two leaked "
            "test videos. `ok` is True when the whole interval is on the right side (above chance, or above 0 for a "
-           "difference)."),
+           "difference). When `MAIN_TEXT` does not use the mid fusion stage, its rows against the other encoders "
+           "compare different architectures; the equal-conditions comparison is the fusion-stage section above."),
     ("code", '''\
 ranks = {name: pd.Series(per_query_ranks(s, true_idx) == 1, index=tq.key) for name, s in scores.items()}
 key_of = {(r.clip_id, r.lang): r.key for r in tq.itertuples()}
@@ -684,7 +772,7 @@ display(boot.round(3))
     ("code", '''\
 r = tq[tq.lang == "aeb"].iloc[0]
 print(r.text)
-acts = acts_for(list(cand.clip_id), dict(zip(cand.clip_id, cand.onset)), mcfg(PRE[MAIN_TEXT]))
+acts = acts_for(list(cand.clip_id), dict(zip(cand.clip_id, cand.onset)), mcfg(PRE[MAIN_TEXT], ARM[MAIN_TEXT]))
 tb, yes = search(texts[MAIN_TEXT][r.key], "aeb", final[MAIN_TEXT], cand, acts, THR[MAIN_TEXT], DEVICE, USE_DET[MAIN_TEXT])
 print("true camera:", r.clip_id, "| true onset:", onsets[r.clip_id], "s")
 display(tb.head(5).round(3))
@@ -699,7 +787,7 @@ for e in TEXT_ENCODERS:
     for s_ in SEEDS:
         m = final[e]
         if s_ != SEEDS[0]:
-            m = fit_matcher(cfeats, onsets, texts[e], ctrain, list(mfolds.index), mcfg(PRE[e]), DEVICE, s_,
+            m = fit_matcher(cfeats, onsets, texts[e], ctrain, list(mfolds.index), mcfg(PRE[e], ARM[e]), DEVICE, s_,
                             pretrained.get(e) if PRE[e] else None)
             m.alpha = ALPHA[e]
         sc = test_scores(m, e)[is_true]
@@ -720,6 +808,7 @@ for a in DET_ARMS:  # every arm, fusion_late included, can serve as DET downstre
 assert set(pd.DataFrame(rank_rows).lang) == set(LANGS) and set(pd.DataFrame(nm_rows).lang) == set(LANGS)
 assert json.loads((WORK / "matching_choices.json").read_text()) == json.loads(json.dumps(CHOICES))
 assert all(set(THR[e]) == set(LANGS) for e in TEXT_ENCODERS) and MAIN_TEXT in TEXT_ENCODERS
+assert ARM[MAIN_TEXT] in FUSIONS and all(ARM[e] == "mid" for e in TEXT_ENCODERS if e != MAIN_TEXT)
 print("all checks passed")
 '''),
 ]

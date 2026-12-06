@@ -163,6 +163,9 @@ def test_train_notebook_smoke(tmp_path):
     assert ch["det"] in ("clip", "videomae", "fusion_early", "fusion_mid", "fusion_late")
     assert all(v["alpha"] in (0.25, 0.5, 1.0) for v in ch["encoders"].values())
     assert all(np.isfinite(t) for v in ch["encoders"].values() for t in v["thresholds"].values())
+    main = ch["main_text"]  # the smoke run forces the early arm, so the non-mid path runs end to end
+    assert ch["encoders"][main]["fusion"] == "early" and not ch["encoders"][main]["qvh"]
+    assert all(v["fusion"] == "mid" for e, v in ch["encoders"].items() if e != main)
 
 
 def test_threshold_cell_uses_top1_rule():
@@ -278,3 +281,11 @@ def test_train_selects_detector_by_oof():
     assert 'fuse_features(feats["clip"], feats["videomae"])' in src
     assert "prev_matches(PREV, a, folds)" in src
     assert 'feats["fusion"]' not in src and '"head_fusion"' not in src
+
+
+def test_matching_cells_use_arm():
+    from kaggle.build_notebooks import TRAIN_CELLS
+    src = "\n".join(c for k, c in TRAIN_CELLS if k == "code")
+    assert "mcfg(PRE[e])" not in src and "mcfg(PRE[MAIN_TEXT])" not in src
+    assert any("ARM[MAIN_TEXT] = WIN" in line for line in src.splitlines())
+    assert "OOF[e]" in src and "oofs[(e, PRE[e])])" not in src
