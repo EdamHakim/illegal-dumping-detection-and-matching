@@ -47,9 +47,11 @@ CLIP+VideoMAE in the detector, text and video in the matcher.
 3. Acts of different lengths in one batch (a clip whose act runs past the video end). Expected: padded steps don't
    change any arm's score. (Task 3: `test_padding_does_not_change_score`.)
 4. `fusion_late` winning `DET`. Expected: downstream cells find `predictions_fusion_late.csv` and its test curves
-   like any arm. (Task 4: smoke asserts the files and columns.)
+   like any arm. (Task 4: smoke asserts the files and columns; the Checks cell asserts every arm has test curves,
+   `tau` and full predictions.)
 5. A matcher winner other than mid. Expected: every downstream cell builds models from `ARM[e]`.
-   (Task 3: `test_fit_and_search_every_arm`; Task 5: `test_matching_cells_use_arm`.)
+   (Task 3: `test_fit_and_search_every_arm`; Task 5: `test_matching_cells_use_arm`, and the smoke run forces
+   `WIN = "early"` so the whole downstream runs on a non-mid arm.)
 
 ---
 
@@ -70,7 +72,7 @@ CLIP+VideoMAE in the detector, text and video in the matcher.
   `Conv1d(hidden//2, hidden//2, kernel)` with GELU (padded steps stay zero). The two streams are concatenated to
   `hidden`, then go through all `n_conv` shared convs, the attention layer and `out`.
 
-- [ ] **Step 1: Write the failing tests**
+- [ ] **Step 1: Write the failing tests** (import `HeadConfig`, `save_head`, `load_head` from `detection.train`)
 
 ```python
 def test_two_stream_head_shape_and_size():
@@ -258,7 +260,8 @@ def test_fit_and_search_every_arm(fusion):
 - Consumes: `TemporalHead(split=)`, `HeadConfig.split` (Task 1); `average_curves`, `prev_matches` (Task 2);
   `trainable_params` (Task 3).
 - Produces for Task 5:
-  - `DET_ARMS = ["clip", "videomae", "fusion_early", "fusion_mid", "fusion_late"]` replaces `BACKBONES`.
+  - `DET_ARMS = ["clip", "videomae", "fusion_early", "fusion_mid", "fusion_late"]` replaces `BACKBONES` in
+    `TRAIN_CONFIG` and the train cells only. The extract notebook's `BACKBONES = ["clip", "videomae"]` stays.
     `TRAINED = DET_ARMS[:4]`.
   - `DET = max(DET_ARMS, key=lambda a: choice[a]["oof_f1"])`.
   - `preds[a]` and `test_curves[a]` exist for all five arms.
@@ -282,6 +285,8 @@ Cell changes:
       `pos_len` (the two components' values), `oof_f1`, `tau`, `shift` and `weights` `[0.5, 0.5]`.
   - The `choice` table gains a `params` column: `trainable_params` of the head, and for late the sum of clip and
     videomae.
+- **Rename leftovers:** the head markdown's "`fusion` puts the CLIP (512) and VideoMAE (768) features …" and the
+  `head_fusion` names in `HEADS` become `fusion_early`; no bare `"fusion"` arm name remains in the train cells.
 - **Markdown:**
   - The head section names the five arms and the `DET` rule.
   - The bootstrap section replaces "the bias is shared" with the reworded caveat from design call 3 (after review).
@@ -292,6 +297,9 @@ Cell changes:
   - `("head_videomae", "head_clip")`.
 
   Both the test and out-of-fold tables use them. The test table keeps the median and random rows per arm.
+- **Checks cell:** for every `a` in `DET_ARMS`: `set(test_curves[a]) == set(test.clip_id)`, `"tau" in choice[a]`
+  and `predictions_{a}.csv` has `len(labels)` rows. This is what makes any arm, `fusion_late` included, safe as
+  `DET`.
 - **Seed spread:** trained arms refit as today, keeping each seed's test curves. `fusion_late` at seed *s*
   averages the clip and videomae test curves of seed *s*, with late's frozen `tau` and shift.
 
@@ -299,8 +307,10 @@ Cell changes:
   - Smoke: for `a` in `DET_ARMS`, `predictions_{a}.csv` exists. `predictions_fusion_late.csv` has columns
     `clip_id, split, score, is_dump, onset`. `work/detection/folds.csv` exists. `ch["det"]` is in the five
     names.
+  - Smoke: `load_head(work/detection/head_fusion_mid.pt, "cpu")[1].split == 512` and
+    `head_fusion_early.pt` loads with `split == 0`, so mid is really two-stream.
   - `test_train_selects_detector_by_oof` now asserts `max(DET_ARMS, key=lambda a: choice[a]["oof_f1"])` and
-    `prev_matches(PREV, a, folds)` in the source.
+    `prev_matches(PREV, a, folds)` in the source, and that `'feats["fusion"]'` and `'"head_fusion"'` are absent.
 - [ ] **Step 2: Run, expect FAIL** — `python -m pytest tests/test_kaggle_notebooks.py -k train -q`.
 - [ ] **Step 3: Implement**, then rebuild with `--force`.
 - [ ] **Step 4: Run, expect PASS** — same command (the smoke takes a few minutes).
@@ -335,6 +345,8 @@ Cell changes:
   - Choose the winner: `WIN = max(FUSIONS, key=lambda a: r1_by_lang(fus_oof[a]).mean())`.
   - Set up the downstream state: `ARM = {e: "mid" for e in TEXT_ENCODERS}; ARM[MAIN_TEXT] = WIN` and
     `OOF = {e: oofs[(e, PRE[e])] for e in TEXT_ENCODERS}`.
+  - `if SMOKE: WIN = "early"` (with a printed note), so the smoke run exercises the non-default path end to end;
+    the mid path is today's code and is already covered.
   - If `WIN != "mid"`: set `PRE[MAIN_TEXT] = False`, `ALPHA[MAIN_TEXT] = FUS_ALPHA[WIN]` and
     `OOF[MAIN_TEXT] = fus_oof[WIN]`.
   - Print the winner.
@@ -360,8 +372,8 @@ Cell changes:
   - The encoder-bootstrap section says its rows compare different architectures when `WIN != "mid"`.
 
 - [ ] **Step 1: Write the failing tests.**
-  - Smoke: every `ch["encoders"][e]["fusion"]` is in `{"late", "mid", "early"}`, the non-main encoders are
-    `"mid"`, and the main encoder is in `{"late", "mid", "early"}`.
+  - Smoke: the non-main encoders have `ch["encoders"][e]["fusion"] == "mid"`, the main encoder has `"early"`
+    (forced in smoke) and `ch["encoders"][main]["qvh"]` is false.
   - New `test_matching_cells_use_arm`: in `TRAIN_CELLS` source there is no `mcfg(PRE[e])` and no
     `mcfg(PRE[MAIN_TEXT])`, and there is a line containing `ARM[MAIN_TEXT] = WIN`.
 - [ ] **Step 2: Run, expect FAIL** — `python -m pytest tests/test_kaggle_notebooks.py -q -k "smoke and train or use_arm"`.
