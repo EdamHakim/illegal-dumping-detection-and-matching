@@ -289,3 +289,12 @@ def test_matching_cells_use_arm():
     assert "mcfg(PRE[e])" not in src and "mcfg(PRE[MAIN_TEXT])" not in src
     assert any("ARM[MAIN_TEXT] = WIN" in line for line in src.splitlines())
     assert "OOF[e]" in src and "oofs[(e, PRE[e])])" not in src
+
+
+def test_fusion_markdown_discloses_choices():
+    from kaggle.build_notebooks import TRAIN_CELLS
+    md = " ".join(c for k, c in TRAIN_CELLS if k == "md")
+    assert "the same text adapter, plus one transformer layer" in md      # early is adapted too
+    assert "Ties go to the simpler arm" in md
+    assert "lean slightly towards the winner" in md                        # OOF bootstrap reuses the selection frames
+    assert "the fusion stage chosen below" in md                           # Part 2 intro stays true if mid loses

@@ -461,8 +461,8 @@ plt.tight_layout(); plt.show()
 '''),
     ("md", "# Part 2: complaint matching\n\nAn act is the CLIP steps from onset − 2 s to onset + 8 s. The matcher "
            "scores a complaint against an act by CLIP cosine similarity plus a trained correction: a small text "
-           "adapter and an attention over the act's steps. Both start as \"no change\", so before training the "
-           "matcher *is* zero-shot. It is trained on the 198 train dumping clips with complaints, on the same "
+           "adapter and an attention over the act's steps (the default; the fusion stage chosen below can replace it "
+           "for the main text encoder). Both start as \"no change\", so before training the matcher *is* zero-shot. It is trained on the 198 train dumping clips with complaints, on the same "
            "scene-grouped folds.\n\nThree text encoders are compared: `mclip` (multilingual CLIP, reads every "
            "language directly), `nllb_clip` and `nllb33_clip` (translate to English with NLLB-600M or NLLB-3.3B, "
            "then CLIP's own text encoder)."),
@@ -552,9 +552,11 @@ print("Main text encoder (best mean OOF R@1):", MAIN_TEXT)
            "- **late** (two towers): the text adapter only; text and video meet at the final cosine.\n"
            "- **mid** (the matcher above): the text adapter plus text-guided attention over the act's steps. Its "
            "out-of-fold run is the \"mivia only\" one above, reused.\n"
-           "- **early** (joint transformer): one transformer layer (width 128, 4 heads) reads the complaint token and "
+           "- **early** (joint transformer): the same text adapter, plus one transformer layer (width 128, 4 heads) that "
+           "reads the complaint token and "
            "the act's steps together; a read-out on the complaint token adds the correction.\n\n"
-           "The arm with the best mean out-of-fold R@1 is deployed for `MAIN_TEXT`. If mid wins, QVHighlights "
+           "The arm with the best mean out-of-fold R@1 is deployed for `MAIN_TEXT`. Ties go to the simpler arm "
+           "(late, then mid). If mid wins, QVHighlights "
            "pretraining stays where the cross-validation above kept it; if late or early wins, that arm is deployed "
            "without it. The other encoders keep mid. The choices are sequential (encoder, then fusion stage, then "
            "the search score and thresholds below). Two caveats: `MAIN_TEXT` was chosen with the mid arm, which "
@@ -679,7 +681,9 @@ display(pd.DataFrame(nm_rows).round(3))
            "the 50 test clips and over the train clips' out-of-fold scores: 3 pairs per language, each interval on "
            "its own, without multiple-comparison correction. Out-of-fold R@1 ranks among a fold's ~40 clips and "
            "test R@1 among 50, so the values are not comparable across the two; the paired differences are. The "
-           "seed spread refits every arm with each seed in `SEEDS`."),
+           "out-of-fold frames also picked each arm's `alpha` and the winner, so the out-of-fold differences lean "
+           "slightly towards the winner; the test rows are the unbiased ones. The seed spread refits every arm with "
+           "each seed in `SEEDS`."),
     ("code", '''\
 tkeys, tacts = np.stack([texts[MAIN_TEXT][k] for k in tq.key]), acts_for(TEST_CLIPS, onsets, mcfg(False))
 fus_models, test_hits, rows = {}, {}, []
