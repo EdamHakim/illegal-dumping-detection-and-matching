@@ -5,7 +5,7 @@ import pytest
 from matching.data import text_key
 from matching.metrics import end_to_end_hits, pairwise_acc, ranking_metrics, tune_threshold
 from matching.model import FusionScorer
-from matching.train import MatchConfig, cross_validate_matcher, search
+from matching.train import MatchConfig, cross_validate_matcher, score, search
 
 
 def synthetic_match(n_clips=20, dim=16, seed=0):
@@ -78,8 +78,20 @@ def test_cv_scores_each_alpha():
 
 def test_search_sorted_and_threshold():
     m = FusionScorer(dim=8, hidden=16).eval()
-    cand = pd.DataFrame({"clip_id": ["a", "b"], "onset": [3.0, 7.0], "det_prob": [1.0, 0.0]})
-    table, yes = search(np.ones(8), "aeb", m, cand, [np.ones((4, 8)), np.ones((4, 8))], {"aeb": 0.0}, "cpu")
-    assert table.clip_id.tolist() == ["a", "b"] and table.score.iloc[1] == 0.0 and yes
+    cand = pd.DataFrame({"clip_id": ["a", "b"], "onset": [3.0, 7.0], "det_prob": [1.0, 1.0]})
+    acts = [np.ones((4, 8)), np.ones((4, 8))]
+    raw = score(m, np.ones((1, 8)), acts, "cpu")[0]
+    table, yes = search(np.ones(8), "aeb", m, cand, acts, {"aeb": raw.max()}, "cpu", use_det=False)
+    assert table.score.to_numpy() == pytest.approx(np.sort(raw)[::-1])  # raw scores, no sigmoid
+    assert raw.max() > 1 and yes
+    _, no = search(np.ones(8), "aeb", m, cand, acts, {"aeb": raw.max() + 0.1}, "cpu", use_det=False)
+    assert not no
     empty, yes2 = search(np.ones(8), "aeb", m, cand.iloc[:0], [], {"aeb": 0.0}, "cpu")
     assert empty.empty and not yes2
+
+
+def test_search_det_prob_zero_ranks_last_finite():
+    m = FusionScorer(dim=8, hidden=16).eval()
+    cand = pd.DataFrame({"clip_id": ["a", "b"], "onset": [3.0, 7.0], "det_prob": [0.0, 1.0]})
+    table, _ = search(np.ones(8), "aeb", m, cand, [np.ones((4, 8)), np.ones((4, 8))], {"aeb": 0.0}, "cpu")
+    assert table.clip_id.tolist() == ["b", "a"] and np.isfinite(table.score).all()

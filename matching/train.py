@@ -7,6 +7,7 @@ import pandas as pd
 import torch
 
 from matching.data import act_window, near_miss_keys, pool_steps
+from matching.metrics import combine_det
 from matching.model import FusionScorer, contrastive_loss, margin_loss, pad_acts
 
 
@@ -119,9 +120,9 @@ def cross_validate_matcher(feats, onsets, texts, complaints, folds, cfg, device,
 def search(text_emb, lang, model, candidates, acts, thresholds, device, use_det=True):
     if not len(candidates):
         return pd.DataFrame(columns=["clip_id", "onset", "score"]), False
-    p = 1 / (1 + np.exp(-score(model, np.asarray(text_emb)[None], acts, device)[0]))
+    p = score(model, np.asarray(text_emb)[None], acts, device)[0]  # raw scale x cosine: no saturation
     if use_det:
-        p = p * candidates.det_prob.to_numpy(float)
+        p = combine_det(p, candidates.det_prob.to_numpy(float))
     table = pd.DataFrame({"clip_id": candidates.clip_id.to_numpy(), "onset": candidates.onset.to_numpy(float),
                           "score": p}).sort_values("score", ascending=False, ignore_index=True, kind="stable")
     return table, bool(table.score.iloc[0] >= thresholds[lang])

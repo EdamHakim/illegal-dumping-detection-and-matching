@@ -31,6 +31,18 @@ def tune_threshold(pos, neg):
     return float(cands[int(np.argmax(bal))])
 
 
+def combine_det(score, det_prob):
+    """Raw match score plus the log of the detector's probability (the log-scale form of match x detection)."""
+    return np.asarray(score, float) + np.log(np.clip(np.asarray(det_prob, float), 1e-6, 1.0))
+
+
+def top1_table(d, col="score"):
+    """One row per query: its best-scoring candidate's score, and whether saying yes to it would be right."""
+    top = d.loc[d.groupby("query")[col].idxmax()]
+    return pd.DataFrame({"query": top["query"].to_numpy(), "lang": top.lang.to_numpy(), "top": top[col].to_numpy(),
+                         "correct": ((top.kind == "true") & (top.candidate == top.clip_id)).to_numpy()})
+
+
 def end_to_end_hits(top, gt, dt=5.0):
     m = gt.merge(top, on="query", suffixes=("_gt", "_top"), how="left")
     return ((m.clip_id_top == m.clip_id_gt) & (m.onset_top >= m.onset_gt - dt)
