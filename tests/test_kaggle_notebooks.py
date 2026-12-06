@@ -6,6 +6,7 @@ from pathlib import Path
 
 import nbformat
 import numpy as np
+import pandas as pd
 import pytest
 from huggingface_hub import try_to_load_from_cache
 from nbclient import NotebookClient
@@ -148,12 +149,18 @@ def test_train_notebook_smoke(tmp_path):
     _synthetic_inputs(tmp_path / "features")
     _run("train.ipynb", {"O2_DATA": str(DATA), "O2_FEATURES": str(tmp_path / "features"),
                          "O2_WORK": str(tmp_path / "work"), "O2_SMOKE": "1", "O2_RETRAIN": "1"}, tmp_path)
-    for bb in ("clip", "videomae", "fusion"):
-        assert (tmp_path / f"work/detection/predictions_{bb}.csv").exists()
+    det = tmp_path / "work/detection"
+    for a in ("clip", "videomae", "fusion_early", "fusion_mid", "fusion_late"):
+        assert (det / f"predictions_{a}.csv").exists()
+    assert list(pd.read_csv(det / "predictions_fusion_late.csv").columns) == ["clip_id", "split", "score", "is_dump", "onset"]
+    assert (det / "folds.csv").exists()
+    from detection.train import load_head
+    assert load_head(det / "head_fusion_mid.pt", "cpu")[1].split == 512
+    assert load_head(det / "head_fusion_early.pt", "cpu")[1].split == 0
     ch = json.loads((tmp_path / "work/matching_choices.json").read_text())
     assert set(ch["encoders"]) == {"mclip", "nllb_clip", "nllb33_clip"}
     assert ch["main_text"] in ch["encoders"]
-    assert ch["det"] in ("clip", "videomae", "fusion")
+    assert ch["det"] in ("clip", "videomae", "fusion_early", "fusion_mid", "fusion_late")
     assert all(v["alpha"] in (0.25, 0.5, 1.0) for v in ch["encoders"].values())
     assert all(np.isfinite(t) for v in ch["encoders"].values() for t in v["thresholds"].values())
 
@@ -267,5 +274,7 @@ def test_train_selects_detector_by_oof():
     nb = _nb("train.ipynb")
     src = "\n".join(c.source for c in _code(nb))
     assert not re.search(r'^DET = "', src, re.M)
-    assert 'max(BACKBONES, key=lambda bb: choice[bb]["oof_f1"])' in src
+    assert 'max(DET_ARMS, key=lambda a: choice[a]["oof_f1"])' in src
     assert 'fuse_features(feats["clip"], feats["videomae"])' in src
+    assert "prev_matches(PREV, a, folds)" in src
+    assert 'feats["fusion"]' not in src and '"head_fusion"' not in src

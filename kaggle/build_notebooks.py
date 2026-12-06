@@ -223,7 +223,8 @@ FEATURES = find_input("O2_FEATURES", "extract_stats.csv", "o2-features")  # outp
 PREV = find_input("O2_PREV", "cv_videomae.json", "o2-detection")         # a previous run's detection/ folder
 RETRAIN_DETECTION = os.environ.get("O2_RETRAIN") == "1" or not PREV.exists()  # False reuses PREV
 SCENE_THR = 0.90          # set by eye from the closest-pairs sheet below
-BACKBONES = ["clip", "videomae", "fusion"]   # fusion = both backbones' step features side by side
+DET_ARMS = ["clip", "videomae", "fusion_early", "fusion_mid", "fusion_late"]  # two backbones, three ways to fuse them
+TRAINED = DET_ARMS[:4]    # fusion_late trains nothing: it averages the clip and videomae heads
 SEEDS = [0, 1, 2]         # refits of the final models, settings frozen at the first seed
 POS_LENS = [2.0, 4.0, 6.0]
 HEAD_EPOCHS = 40
@@ -241,7 +242,7 @@ TRAIN_CELLS = [
     ("md", "# O2 detection and complaint matching\n\nPart 1 detects dumping acts and their onset in every MIVIA "
            "video. Part 2 matches citizen complaints (en, fr, Derja) to detected acts. Every choice is made by "
            "5-fold scene-grouped cross-validation on the 400 training videos; the test split is scored once.\n\n"
-           "**Outputs:** `detection/` (heads, predictions, CV choices) and `matching_choices.json`."),
+           "**Outputs:** `detection/` (heads, predictions, CV choices, folds, score curves) and `matching_choices.json`."),
     ("code", TRAIN_CONFIG),
     ("md", "# Part 1: detection\n\n`vid0340` and `vid0358` stay in detection training (the official split is "
            "kept), although the complaint dataset dropped them: they show the same events as test `vid0359` and "
@@ -261,7 +262,7 @@ feats = {bb: {c: load_features(FEATURES / "mivia" / bb, c) for c in labels.clip_
 for bb in ("clip", "videomae"):
     bad = [c for c, d in zip(labels.clip_id, labels.duration) if abs(len(feats[bb][c]) - len(step_times(d))) > 1]
     assert not bad, (bb, bad[:5])
-feats["fusion"] = fuse_features(feats["clip"], feats["videomae"])
+feats["fusion_early"] = feats["fusion_mid"] = fuse_features(feats["clip"], feats["videomae"])  # mid splits at 512 in its head
 OUT = WORK / "detection"
 OUT.mkdir(parents=True, exist_ok=True)
 print(len(train), "train /", len(test), "test videos")
@@ -284,44 +285,69 @@ print(len(sizes), "scenes over", len(groups), "train clips; largest:", sizes.hea
 print("train/test near-duplicates at SCENE_THR (vid0340/vid0358 ~ vid0359/vid0395 are known):")
 display(cross_split_pairs(emb, labels, SCENE_THR).round(3))
 folds = make_folds(train, groups, k=FOLDS, seed=SEED)
+folds.rename_axis("clip_id").to_csv(OUT / "folds.csv")  # a previous run's heads are reused only with these folds
 display(pd.crosstab(folds, train.set_index("clip_id").loc[folds.index, "event_type"]))
 '''),
-    ("md", "## Train the detection heads\n\nOne small temporal head per backbone reads the step features and scores "
-           "each 0.5 s step. `fusion` puts the CLIP (512) and VideoMAE (768) features of each step side by side "
-           "(1280). Cross-validation picks the target length around the onset (`POS_LENS`), the score threshold "
+    ("md", "## Train the detection heads\n\nA small temporal head reads the step features and scores each 0.5 s "
+           "step. Five arms: `clip` and `videomae` alone, and three stages at which the two are fused. "
+           "`fusion_early` puts the CLIP (512) and VideoMAE (768) features of each step side by side (1280) into "
+           "the same head. `fusion_mid` gives each backbone its own normalisation, projection to 64 and "
+           "convolution, then joins the two streams for the shared convolutions and attention. `fusion_late` "
+           "trains nothing new: it averages the `clip` and `videomae` heads' step probabilities 50/50 and tunes "
+           "its own threshold and shift on the averaged out-of-fold curves. A late-fusion win cannot separate "
+           "\"two views\" from \"two models averaged\": no two-seed CLIP ensemble was run. Every arm gets the same "
+           "`POS_LENS` grid and `HEAD_EPOCHS`; `params` gives each head's size (late counts both of its heads). "
+           "A head saved by a previous run is reused only if that run used exactly these folds. "
+           "Cross-validation picks the target length around the onset (`POS_LENS`), the score threshold "
            "`tau` and the onset shift; then one head is fitted on all 400 training videos. The matcher in Part 2 "
-           "searches the acts of the backbone with the best out-of-fold F1 (`DET`), so the test split plays no "
+           "searches the acts of the arm with the best out-of-fold F1 (`DET`), so the test split plays no "
            "part in that choice."),
     ("code", '''\
-test_curves, choice, heads = {}, {}, {}
-for bb in BACKBONES:
-    if RETRAIN_DETECTION or not (PREV / f"cv_{bb}.json").exists():
+test_curves, oof_curves, choice, heads = {}, {}, {}, {}
+for a in TRAINED:
+    if not RETRAIN_DETECTION and prev_matches(PREV, a, folds):
+        for f in (f"head_{a}.pt", f"cv_{a}.json", f"predictions_{a}.csv", f"oof_curves_{a}.npz", f"test_curves_{a}.npz"):
+            shutil.copy(PREV / f, OUT / f)
+        model, cfg, tau, shift = load_head(OUT / f"head_{a}.pt", DEVICE)
+        print(f"{a}: reused from the previous run (same folds)")
+    else:
         best = None
         for pl in POS_LENS:
-            cfg = HeadConfig(epochs=HEAD_EPOCHS, pos_len=pl)
-            oof = cross_validate(feats[bb], train, folds, cfg, DEVICE, SEED)
+            cfg = HeadConfig(epochs=HEAD_EPOCHS, pos_len=pl, split=512 if a == "fusion_mid" else 0)
+            oof = cross_validate(feats[a], train, folds, cfg, DEVICE, SEED)
             tau, shift, f1 = tune_tau_shift(oof, train)
-            print(f"{bb}: pos_len {pl}  OOF F1 {f1:.3f}  tau {tau}  shift {shift}")
+            print(f"{a}: pos_len {pl}  OOF F1 {f1:.3f}  tau {tau}  shift {shift}")
             if best is None or f1 > best[0]:
                 best = (f1, pl, cfg, oof, tau, shift)
         f1, pl, cfg, oof, tau, shift = best
-        model = fit_head(feats[bb], train, cfg, DEVICE, SEED)
-        save_head(OUT / f"head_{bb}.pt", model, cfg, tau, shift, feats[bb][train.clip_id.iloc[0]].shape[1])
-        (OUT / f"cv_{bb}.json").write_text(json.dumps({"pos_len": pl, "oof_f1": f1, "tau": tau, "shift": shift}))
-        tc = predict_curves(model, feats[bb], list(test.clip_id), DEVICE)
+        model = fit_head(feats[a], train, cfg, DEVICE, SEED)
+        save_head(OUT / f"head_{a}.pt", model, cfg, tau, shift, feats[a][train.clip_id.iloc[0]].shape[1])
+        (OUT / f"cv_{a}.json").write_text(json.dumps({"pos_len": pl, "oof_f1": f1, "tau": tau, "shift": shift}))
+        tc = predict_curves(model, feats[a], list(test.clip_id), DEVICE)
+        np.savez(OUT / f"oof_curves_{a}.npz", **oof)
+        np.savez(OUT / f"test_curves_{a}.npz", **tc)
         pd.concat([predictions_table(oof, labels, tau, shift), predictions_table(tc, labels, tau, shift)]
-                  ).to_csv(OUT / f"predictions_{bb}.csv", index=False)
-    else:
-        for f in (f"head_{bb}.pt", f"cv_{bb}.json", f"predictions_{bb}.csv"):
-            shutil.copy(PREV / f, OUT / f)
-        model, cfg, tau, shift = load_head(OUT / f"head_{bb}.pt", DEVICE)
-        tc = predict_curves(model, feats[bb], list(test.clip_id), DEVICE)
-    test_curves[bb], choice[bb] = tc, json.loads((OUT / f"cv_{bb}.json").read_text())
-    heads[bb] = (model, cfg, tau, shift)
+                  ).to_csv(OUT / f"predictions_{a}.csv", index=False)
+    oof_curves[a] = dict(np.load(OUT / f"oof_curves_{a}.npz"))
+    test_curves[a] = dict(np.load(OUT / f"test_curves_{a}.npz"))
+    choice[a] = {**json.loads((OUT / f"cv_{a}.json").read_text()), "params": trainable_params(model)}
+    heads[a] = (model, cfg, tau, shift)
+# late fusion: average the clip and videomae heads' curves, then tune tau and shift on the averaged OOF curves
+oof_curves["fusion_late"] = average_curves(oof_curves["clip"], oof_curves["videomae"])
+test_curves["fusion_late"] = average_curves(test_curves["clip"], test_curves["videomae"])
+tau, shift, f1 = tune_tau_shift(oof_curves["fusion_late"], train)
+late = {"pos_len": [choice["clip"]["pos_len"], choice["videomae"]["pos_len"]], "oof_f1": f1, "tau": tau,
+        "shift": shift, "weights": [0.5, 0.5]}
+(OUT / "cv_fusion_late.json").write_text(json.dumps(late))
+np.savez(OUT / "test_curves_fusion_late.npz", **test_curves["fusion_late"])
+pd.concat([predictions_table(oof_curves["fusion_late"], labels, tau, shift),
+           predictions_table(test_curves["fusion_late"], labels, tau, shift)]
+          ).to_csv(OUT / "predictions_fusion_late.csv", index=False)
+choice["fusion_late"] = {**late, "params": choice["clip"]["params"] + choice["videomae"]["params"]}
 display(pd.DataFrame(choice).T)
-DET = max(BACKBONES, key=lambda bb: choice[bb]["oof_f1"])
+DET = max(DET_ARMS, key=lambda a: choice[a]["oof_f1"])
 print("Detector the matcher searches (best OOF F1):", DET)
-preds = {bb: pd.read_csv(OUT / f"predictions_{bb}.csv").set_index("clip_id") for bb in BACKBONES}
+preds = {a: pd.read_csv(OUT / f"predictions_{a}.csv").set_index("clip_id") for a in DET_ARMS}
 '''),
     ("md", "## Test results (contest protocol)\n\nA detection p counts if g − Δt ≤ p ≤ g + 10 s, where g is the "
            "true onset; a detection outside that window is both a false positive and a miss. D is the mean onset "
@@ -332,7 +358,7 @@ T = test.set_index("clip_id")
 def contest_frame(p, L):
     return pd.DataFrame({"label": L.label, "onset": L.onset, "is_dump": p.loc[L.index, "is_dump"].astype(bool),
                          "pred_onset": p.loc[L.index, "onset"]})
-models = {f"head_{bb}": contest_frame(preds[bb], T) for bb in BACKBONES}
+models = {f"head_{a}": contest_frame(preds[a], T) for a in DET_ARMS}
 models["always_median"] = median_reference(T[["label", "onset", "duration"]], float(train.onset.median()))
 def results(keep):
     rows = []
@@ -351,9 +377,9 @@ for col, groups_ in (("event_type", {"static": ["static dumping", "normal"], "dy
                      ("time_of_day", {"day": ["day"], "night": ["night"]})):
     for name, vals in groups_.items():
         keep = T.index[T[col].isin(vals)]
-        for bb in BACKBONES:
-            m = score_detections(models[f"head_{bb}"].loc[keep], 5.0)
-            rows.append({"subset": name, "model": bb, "videos": len(keep), "f1": m["f1"], "recall": m["recall"], "D": m["D"]})
+        for a in DET_ARMS:
+            m = score_detections(models[f"head_{a}"].loc[keep], 5.0)
+            rows.append({"subset": name, "model": a, "videos": len(keep), "f1": m["f1"], "recall": m["recall"], "D": m["D"]})
 print("Breakdown at dt = 5 s (static/dynamic subsets include all normal videos)")
 display(pd.DataFrame(rows).round(3))
 print("Extraction speed and peak GPU memory (Kaggle GPU)")
@@ -362,8 +388,13 @@ display(pd.read_csv(FEATURES / "extract_stats.csv").groupby("backbone")[["fps_pr
     ("md", "## Is the difference real?\n\nPaired bootstrap over the 100 test videos (F1 at Δt = 5 s). A model "
            "*beats* another only if the whole 95 % interval of the difference is above 0. With 100 videos the "
            "intervals are wide, so the same pairs are also compared on the 400 train videos' out-of-fold "
-           "predictions. Those are the predictions `tau` and the shift were chosen on, which flatters every model "
-           "a little; the bias is shared, so the difference between two models is still fair."),
+           "predictions. Those are the predictions `tau`, the shift and the target length were chosen on, which "
+           "flatters every model a little, and not equally: `fusion_late` combines two heads whose target lengths "
+           "were each tuned on their own curves, and `DET` is the best of five on this same set. The out-of-fold "
+           "comparison therefore leans slightly towards arms with more selection steps.\n\n10 pairs are compared "
+           "on each split: each fusion arm against each single backbone (6), the fusion arms against each other "
+           "(3), and videomae against clip. Each interval is reported on its own, without multiple-comparison "
+           "correction, so a single interval just above 0 is weak evidence."),
     ("code", '''\
 Tr = T.reset_index()
 def f1_stat(df):
@@ -378,25 +409,34 @@ def compare(pairs, stats, n):
         rows.append({"model": a, "vs": b, "F1 diff": d, "95% lo": lo, "95% hi": hi,
                      "verdict": "beats" if lo > 0 else "worse" if hi < 0 else "not distinguishable"})
     return pd.DataFrame(rows).round(3)
-HEADS = [("head_fusion", "head_videomae"), ("head_fusion", "head_clip"), ("head_videomae", "head_clip")]
+FUSED = ["fusion_early", "fusion_mid", "fusion_late"]
+HEADS = ([(f"head_{f}", f"head_{b}") for f in FUSED for b in ("clip", "videomae")]
+         + [(f"head_{f}", f"head_{g}") for i, f in enumerate(FUSED) for g in FUSED[i + 1:]]
+         + [("head_videomae", "head_clip")])
 print("Test, 100 videos")
-display(compare(HEADS + [(f"head_{bb}", ref) for bb in BACKBONES for ref in ("always_median", "random")], stats, len(Tr)))
+display(compare(HEADS + [(f"head_{a}", ref) for a in DET_ARMS for ref in ("always_median", "random")], stats, len(Tr)))
 Ltr = train.set_index("clip_id")
-oof_stats = {f"head_{bb}": f1_stat(contest_frame(preds[bb], Ltr)) for bb in BACKBONES}
+oof_stats = {f"head_{a}": f1_stat(contest_frame(preds[a], Ltr)) for a in DET_ARMS}
 print("Out-of-fold, 400 train videos")
 display(compare(HEADS, oof_stats, len(Ltr)))
 '''),
     ("md", "## Seed spread\n\nEach head is refitted with every seed in `SEEDS`, keeping the target length, `tau` "
-           "and shift chosen at the first seed. The spread of test F1 (Δt = 5 s) shows how much of a gap between "
+           "and shift chosen at the first seed; `fusion_late` at each seed averages that seed's clip and videomae "
+           "heads, with its own `tau` and shift. The spread of test F1 (Δt = 5 s) shows how much of a gap between "
            "backbones the random seed alone could make."),
     ("code", '''\
-rows = []
-for bb in BACKBONES:
-    model, cfg, tau, shift = heads[bb]
+def test_f1(tc, tau, shift):
+    return score_detections(contest_frame(predictions_table(tc, labels, tau, shift).set_index("clip_id"), T), 5.0)["f1"]
+rows, seed_tc = [], {}
+for a in TRAINED:
+    model, cfg, tau, shift = heads[a]
     for s in SEEDS:
-        m = model if s == SEEDS[0] else fit_head(feats[bb], train, cfg, DEVICE, s)
-        tc = predict_curves(m, feats[bb], list(test.clip_id), DEVICE)
-        rows.append({"model": bb, "seed": s, "f1": score_detections(contest_frame(predictions_table(tc, labels, tau, shift).set_index("clip_id"), T), 5.0)["f1"]})
+        m = model if s == SEEDS[0] else fit_head(feats[a], train, cfg, DEVICE, s)
+        seed_tc[(a, s)] = predict_curves(m, feats[a], list(test.clip_id), DEVICE)
+        rows.append({"model": a, "seed": s, "f1": test_f1(seed_tc[(a, s)], tau, shift)})
+for s in SEEDS:
+    tc = average_curves(seed_tc[("clip", s)], seed_tc[("videomae", s)])
+    rows.append({"model": "fusion_late", "seed": s, "f1": test_f1(tc, choice["fusion_late"]["tau"], choice["fusion_late"]["shift"])})
 seed_f1 = pd.DataFrame(rows)
 display(seed_f1.groupby("model").f1.agg(["mean", "std", "min", "max"]).round(3))
 '''),
@@ -674,8 +714,9 @@ display(pd.DataFrame(rows).groupby(["model", "lang"])["R@1"].agg(["mean", "std",
 assert set(folds.index) == set(train.clip_id) and not set(folds.index) & set(test.clip_id)
 assert not set(TEST_CLIPS) & set(mfolds.index)
 assert set(pd.read_csv(OUT / "scene_groups.csv").clip_id) == set(train.clip_id)
-for bb in BACKBONES:
-    assert len(pd.read_csv(OUT / f"predictions_{bb}.csv")) == len(labels)
+for a in DET_ARMS:  # every arm, fusion_late included, can serve as DET downstream
+    assert len(pd.read_csv(OUT / f"predictions_{a}.csv")) == len(labels)
+    assert set(test_curves[a]) == set(test.clip_id) and "tau" in choice[a]
 assert set(pd.DataFrame(rank_rows).lang) == set(LANGS) and set(pd.DataFrame(nm_rows).lang) == set(LANGS)
 assert json.loads((WORK / "matching_choices.json").read_text()) == json.loads(json.dumps(CHOICES))
 assert all(set(THR[e]) == set(LANGS) for e in TEXT_ENCODERS) and MAIN_TEXT in TEXT_ENCODERS
