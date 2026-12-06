@@ -142,7 +142,7 @@ def test_train_notebook_smoke(tmp_path):
     _synthetic_inputs(tmp_path / "features")
     _run("train.ipynb", {"O2_DATA": str(DATA), "O2_FEATURES": str(tmp_path / "features"),
                          "O2_WORK": str(tmp_path / "work"), "O2_SMOKE": "1", "O2_RETRAIN": "1"}, tmp_path)
-    for bb in ("clip", "videomae"):
+    for bb in ("clip", "videomae", "fusion"):
         assert (tmp_path / f"work/detection/predictions_{bb}.csv").exists()
     ch = json.loads((tmp_path / "work/matching_choices.json").read_text())
     assert all(v["alpha"] in (0.25, 0.5, 1.0) for v in ch.values())
@@ -246,3 +246,10 @@ def test_extract_reuses_previous_features(tmp_path):
     assert pd.read_csv(work / "features/extract_stats.csv").clip_id.tolist() == ["marker", "marker"]
     assert "text/text_mclip.npz" in zipfile.ZipFile(work / "o2-features.zip").namelist()
 
+
+def test_train_selects_detector_by_oof():
+    nb = _nb("train.ipynb")
+    src = "\n".join(c.source for c in _code(nb))
+    assert not re.search(r'^DET = "', src, re.M)
+    assert 'max(BACKBONES, key=lambda bb: choice[bb]["oof_f1"])' in src
+    assert 'fuse_features(feats["clip"], feats["videomae"])' in src

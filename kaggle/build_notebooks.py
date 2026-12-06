@@ -223,8 +223,8 @@ FEATURES = find_input("O2_FEATURES", "extract_stats.csv", "o2-features")  # outp
 PREV = find_input("O2_PREV", "cv_videomae.json", "o2-detection")         # a previous run's detection/ folder
 RETRAIN_DETECTION = os.environ.get("O2_RETRAIN") == "1" or not PREV.exists()  # False reuses PREV
 SCENE_THR = 0.90          # set by eye from the closest-pairs sheet below
-BACKBONES = ["clip", "videomae"]
-DET = "videomae"          # the detector whose acts the matcher searches
+BACKBONES = ["clip", "videomae", "fusion"]   # fusion = both backbones' step features side by side
+SEEDS = [0, 1, 2]         # refits of the final models, settings frozen at the first seed
 POS_LENS = [2.0, 4.0, 6.0]
 HEAD_EPOCHS = 40
 TEXT_ENCODERS = ["mclip", "nllb_clip"]   # add "mclip_xlmr" if it was extracted
@@ -235,7 +235,7 @@ ALPHAS = (0.25, 0.5, 1.0)   # strengths of the matcher's learned correction (0 =
 FOLDS, BOOT = 5, 2000
 LEAK = ["vid0359", "vid0395"]
 if SMOKE:
-    POS_LENS, HEAD_EPOCHS, QVH_PRETRAIN, MATCH_EPOCHS, FOLDS, BOOT = [4.0], 2, [False], 2, 2, 50
+    POS_LENS, HEAD_EPOCHS, QVH_PRETRAIN, MATCH_EPOCHS, FOLDS, BOOT, SEEDS = [4.0], 2, [False], 2, 2, 50, [0, 1]
 '''
 
 TRAIN_CELLS = [
@@ -258,10 +258,11 @@ off = np.abs(real - labels.duration.to_numpy()) > 1
 print("annotation duration differs from the video file for", list(labels.clip_id[off]), "- using the file's")
 labels["duration"] = real
 train, test = labels[labels.split == "train"], labels[labels.split == "test"]
-feats = {bb: {c: load_features(FEATURES / "mivia" / bb, c) for c in labels.clip_id} for bb in BACKBONES}
-for bb in BACKBONES:
+feats = {bb: {c: load_features(FEATURES / "mivia" / bb, c) for c in labels.clip_id} for bb in ("clip", "videomae")}
+for bb in ("clip", "videomae"):
     bad = [c for c, d in zip(labels.clip_id, labels.duration) if abs(len(feats[bb][c]) - len(step_times(d))) > 1]
     assert not bad, (bb, bad[:5])
+feats["fusion"] = fuse_features(feats["clip"], feats["videomae"])
 OUT = WORK / "detection"
 OUT.mkdir(parents=True, exist_ok=True)
 print(len(train), "train /", len(test), "test videos")
@@ -287,12 +288,15 @@ folds = make_folds(train, groups, k=FOLDS, seed=SEED)
 display(pd.crosstab(folds, train.set_index("clip_id").loc[folds.index, "event_type"]))
 '''),
     ("md", "## Train the detection heads\n\nOne small temporal head per backbone reads the step features and scores "
-           "each 0.5 s step. Cross-validation picks the target length around the onset (`POS_LENS`), the score "
-           "threshold `tau` and the onset shift; then one head is fitted on all 400 training videos."),
+           "each 0.5 s step. `fusion` puts the CLIP (512) and VideoMAE (768) features of each step side by side "
+           "(1280). Cross-validation picks the target length around the onset (`POS_LENS`), the score threshold "
+           "`tau` and the onset shift; then one head is fitted on all 400 training videos. The matcher in Part 2 "
+           "searches the acts of the backbone with the best out-of-fold F1 (`DET`), so the test split plays no "
+           "part in that choice."),
     ("code", '''\
-test_curves, choice = {}, {}
+test_curves, choice, heads = {}, {}, {}
 for bb in BACKBONES:
-    if RETRAIN_DETECTION:
+    if RETRAIN_DETECTION or not (PREV / f"cv_{bb}.json").exists():
         best = None
         for pl in POS_LENS:
             cfg = HeadConfig(epochs=HEAD_EPOCHS, pos_len=pl)
@@ -314,7 +318,10 @@ for bb in BACKBONES:
         model, cfg, tau, shift = load_head(OUT / f"head_{bb}.pt", DEVICE)
         tc = predict_curves(model, feats[bb], list(test.clip_id), DEVICE)
     test_curves[bb], choice[bb] = tc, json.loads((OUT / f"cv_{bb}.json").read_text())
+    heads[bb] = (model, cfg, tau, shift)
 display(pd.DataFrame(choice).T)
+DET = max(BACKBONES, key=lambda bb: choice[bb]["oof_f1"])
+print("Detector the matcher searches (best OOF F1):", DET)
 preds = {bb: pd.read_csv(OUT / f"predictions_{bb}.csv").set_index("clip_id") for bb in BACKBONES}
 '''),
     ("md", "## Test results (contest protocol)\n\nA detection p counts if g − Δt ≤ p ≤ g + 10 s, where g is the "
@@ -323,10 +330,10 @@ preds = {bb: pd.read_csv(OUT / f"predictions_{bb}.csv").set_index("clip_id") for
            "`always_median` and `random` are the baselines to beat."),
     ("code", '''\
 T = test.set_index("clip_id")
-def contest_frame(p):
-    return pd.DataFrame({"label": T.label, "onset": T.onset, "is_dump": p.loc[T.index, "is_dump"].astype(bool),
-                         "pred_onset": p.loc[T.index, "onset"]})
-models = {f"head_{bb}": contest_frame(preds[bb]) for bb in BACKBONES}
+def contest_frame(p, L):
+    return pd.DataFrame({"label": L.label, "onset": L.onset, "is_dump": p.loc[L.index, "is_dump"].astype(bool),
+                         "pred_onset": p.loc[L.index, "onset"]})
+models = {f"head_{bb}": contest_frame(preds[bb], T) for bb in BACKBONES}
 models["always_median"] = median_reference(T[["label", "onset", "duration"]], float(train.onset.median()))
 def results(keep):
     rows = []
@@ -354,7 +361,10 @@ print("Extraction speed and peak GPU memory (Kaggle GPU)")
 display(pd.read_csv(FEATURES / "extract_stats.csv").groupby("backbone")[["fps_processed", "peak_mem_mb"]].agg(["mean", "max"]).round(1))
 '''),
     ("md", "## Is the difference real?\n\nPaired bootstrap over the 100 test videos (F1 at Δt = 5 s). A model "
-           "*beats* another only if the whole 95 % interval of the difference is above 0."),
+           "*beats* another only if the whole 95 % interval of the difference is above 0. With 100 videos the "
+           "intervals are wide, so the same pairs are also compared on the 400 train videos' out-of-fold "
+           "predictions. Those are the predictions `tau` and the shift were chosen on, which flatters every model "
+           "a little; the bias is shared, so the difference between two models is still fair."),
     ("code", '''\
 Tr = T.reset_index()
 def f1_stat(df):
@@ -362,15 +372,36 @@ def f1_stat(df):
     return lambda i: score_detections(arr.iloc[i], 5.0)["f1"]
 stats = {name: f1_stat(df) for name, df in models.items()}
 stats["random"] = lambda i: random_reference(Tr.iloc[i], 5.0, n_draws=100, seed=SEED)["f1"]
-rows = []
-for a, b in [("head_videomae", "head_clip"), ("head_videomae", "always_median"), ("head_videomae", "random"),
-             ("head_clip", "always_median"), ("head_clip", "random")]:
-    d, lo, hi = bootstrap_diff(stats[a], stats[b], len(Tr), n=BOOT, seed=SEED)
-    rows.append({"model": a, "vs": b, "F1 diff": d, "95% lo": lo, "95% hi": hi,
-                 "verdict": "beats" if lo > 0 else "worse" if hi < 0 else "not distinguishable"})
-display(pd.DataFrame(rows).round(3))
+def compare(pairs, stats, n):
+    rows = []
+    for a, b in pairs:
+        d, lo, hi = bootstrap_diff(stats[a], stats[b], n, n=BOOT, seed=SEED)
+        rows.append({"model": a, "vs": b, "F1 diff": d, "95% lo": lo, "95% hi": hi,
+                     "verdict": "beats" if lo > 0 else "worse" if hi < 0 else "not distinguishable"})
+    return pd.DataFrame(rows).round(3)
+HEADS = [("head_fusion", "head_videomae"), ("head_fusion", "head_clip"), ("head_videomae", "head_clip")]
+print("Test, 100 videos")
+display(compare(HEADS + [(f"head_{bb}", ref) for bb in BACKBONES for ref in ("always_median", "random")], stats, len(Tr)))
+Ltr = train.set_index("clip_id")
+oof_stats = {f"head_{bb}": f1_stat(contest_frame(preds[bb], Ltr)) for bb in BACKBONES}
+print("Out-of-fold, 400 train videos")
+display(compare(HEADS, oof_stats, len(Ltr)))
 '''),
-    ("md", "## Example score curves\n\nThe VideoMAE head's score over time for two flagged dumping videos, two "
+    ("md", "## Seed spread\n\nEach head is refitted with every seed in `SEEDS`, keeping the target length, `tau` "
+           "and shift chosen at the first seed. The spread of test F1 (Δt = 5 s) shows how much of a gap between "
+           "backbones the random seed alone could make."),
+    ("code", '''\
+rows = []
+for bb in BACKBONES:
+    model, cfg, tau, shift = heads[bb]
+    for s in SEEDS:
+        m = model if s == SEEDS[0] else fit_head(feats[bb], train, cfg, DEVICE, s)
+        tc = predict_curves(m, feats[bb], list(test.clip_id), DEVICE)
+        rows.append({"model": bb, "seed": s, "f1": score_detections(contest_frame(predictions_table(tc, labels, tau, shift).set_index("clip_id"), T), 5.0)["f1"]})
+seed_f1 = pd.DataFrame(rows)
+display(seed_f1.groupby("model").f1.agg(["mean", "std", "min", "max"]).round(3))
+'''),
+    ("md", "## Example score curves\n\nThe chosen detector's score over time for two flagged dumping videos, two "
            "missed ones and two false alarms. Green: true onset; red dashes: predicted onset; dotted: threshold."),
     ("code", '''\
 p, tau = preds[DET], choice[DET]["tau"]
