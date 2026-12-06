@@ -227,8 +227,7 @@ BACKBONES = ["clip", "videomae", "fusion"]   # fusion = both backbones' step fea
 SEEDS = [0, 1, 2]         # refits of the final models, settings frozen at the first seed
 POS_LENS = [2.0, 4.0, 6.0]
 HEAD_EPOCHS = 40
-TEXT_ENCODERS = ["mclip", "nllb_clip"]   # add "mclip_xlmr" if it was extracted
-MAIN_TEXT = "mclip"
+TEXT_ENCODERS = ["mclip", "nllb_clip", "nllb33_clip"]   # add "mclip_xlmr" if it was extracted
 QVH_PRETRAIN = [False, True]
 MATCH_EPOCHS, QVH_EPOCHS = 60, 10
 ALPHAS = (0.25, 0.5, 1.0)   # strengths of the matcher's learned correction (0 = zero-shot)
@@ -424,37 +423,50 @@ plt.tight_layout(); plt.show()
            "scores a complaint against an act by CLIP cosine similarity plus a trained correction: a small text "
            "adapter and an attention over the act's steps. Both start as \"no change\", so before training the "
            "matcher *is* zero-shot. It is trained on the 198 train dumping clips with complaints, on the same "
-           "scene-grouped folds."),
+           "scene-grouped folds.\n\nThree text encoders are compared: `mclip` (multilingual CLIP, reads every "
+           "language directly), `nllb_clip` and `nllb33_clip` (translate to English with NLLB-600M or NLLB-3.3B, "
+           "then CLIP's own text encoder)."),
     ("code", '''\
 comp = load_complaints(DATA / "complaints" / "complaints.jsonl")
 ctrain, ctest = comp[comp.split == "train"], comp[comp.split == "test"]
 cfeats, onsets = feats["clip"], dict(zip(labels.clip_id, labels.onset))
 texts = {e: load_text(FEATURES / "text" / f"text_{e}.npz") for e in TEXT_ENCODERS}
-QVH_TEXT = {"mclip": "text_qvh_mclip", "nllb_clip": "text_qvh_clip"}
+QVH_TEXT = {"mclip": "text_qvh_mclip", "nllb_clip": "text_qvh_clip", "nllb33_clip": "text_qvh_clip"}
 TEST_CLIPS = sorted(set(ctest.clip_id))
 assert not set(TEST_CLIPS) & set(ctrain.clip_id)
 mfolds = folds[folds.index.isin(ctrain.clip_id)]
 nmk = near_miss_keys(comp)
 LANGS = ["en", "fr", "aeb"]
-def sig(x):
-    return 1 / (1 + np.exp(-np.asarray(x)))
 def mcfg(pre):
     return MatchConfig(epochs=MATCH_EPOCHS, pool=4, pretrain_epochs=QVH_EPOCHS if pre else 0)  # 2 s acts in both arms, like QVH
 def acts_for(clips, ons, cfg):
     return [pool_steps(a, cfg.pool) if cfg.pool > 1 else a for a in (act_window(cfeats[c], ons[c]) for c in clips)]
 print(len(mfolds), "train clips with complaints;", len(TEST_CLIPS), "test clips")
 '''),
+    ("md", "## Translation quality (train complaints)\n\nThe fr and Derja complaints were written by translating "
+           "English originals, so each translator's English can be compared with the original it came from. chrF "
+           "(0-100, character n-gram F-score) measures how close they are; higher is better."),
+    ("code", '''\
+chrf_rows = {}
+for e, name in (("nllb_clip", "translations.csv"), ("nllb33_clip", "translations_nllb33.csv")):
+    f = FEATURES / "text" / name
+    if e in TEXT_ENCODERS and f.exists():
+        tr = pd.read_csv(f)
+        chrf_rows[e] = chrf_table(tr[tr.key.isin(ctrain.key)])
+display(pd.DataFrame(chrf_rows).round(1))
+'''),
     ("md", "## Cross-validation: text encoder and QVHighlights pretraining\n\nRecall@1 per language: how often the "
            "right clip ranks first among the held-out fold's clips. Zero-shot is plain cosine similarity with no "
            "training, the reference to beat. `alpha` is how much of the learned correction is used (each fold model is "
            "trained once and scored at every `alpha`); the best mean R@1 is kept. QVHighlights pretraining is kept "
-           "only where it raises R@1."),
+           "only where it raises R@1. The encoder with the best mean out-of-fold R@1 becomes `MAIN_TEXT`, the one "
+           "the bootstrap and the demo use; the test split plays no part in that choice."),
     ("code", '''\
 def r1_by_lang(d, col="score"):
     t = d[d.kind == "true"]
     top = t.loc[t.groupby("query")[col].idxmax()]
     return (top.candidate == top.clip_id).groupby(top.lang).mean()
-pretrained, oofs, cv, ALPHA_OF = {}, {}, {}, {}
+pretrained, oofs, cv, ALPHA_OF, qvh_init = {}, {}, {}, {}, {}
 if True in QVH_PRETRAIN:
     qvh = qvh_pairs(DATA / "annotations/moment_detr/data/highlight_train_release.jsonl", DATA / "features/QVHighlight/clip")
 for e in TEXT_ENCODERS:
@@ -463,7 +475,9 @@ for e in TEXT_ENCODERS:
             continue
         cfg = mcfg(pre)
         if pre:
-            pretrained[e] = pretrain_qvh(qvh, load_text(FEATURES / "text" / f"{QVH_TEXT[e]}.npz"), cfg, DEVICE, SEED)
+            if QVH_TEXT[e] not in qvh_init:  # nllb_clip and nllb33_clip read the same QVH text: pretrain once
+                qvh_init[QVH_TEXT[e]] = pretrain_qvh(qvh, load_text(FEATURES / "text" / f"{QVH_TEXT[e]}.npz"), cfg, DEVICE, SEED)
+            pretrained[e] = qvh_init[QVH_TEXT[e]]
         oof = cross_validate_matcher(cfeats, onsets, texts[e], ctrain, mfolds, cfg, DEVICE, SEED,
                                      (lambda e=e: pretrained[e]) if pre else None, alphas=ALPHAS)
         arm = "qvh" if pre else "mivia only"
@@ -486,58 +500,79 @@ PRE = {e: max((p for p in QVH_PRETRAIN if (e, p) in oofs), key=lambda p: cv[(e, 
 ALPHA = {e: ALPHA_OF[(e, PRE[e])] for e in TEXT_ENCODERS}
 print("QVHighlights pretraining kept:", PRE)
 print("Correction strength alpha kept:", ALPHA)
+MAIN_TEXT = max(TEXT_ENCODERS, key=lambda e: cv[(e, "qvh" if PRE[e] else "mivia only")].mean())
+print("Main text encoder (best mean OOF R@1):", MAIN_TEXT)
 '''),
-    ("md", "## Search score and per-language yes/no thresholds\n\nSearch score = match probability, or match × "
-           "detection probability; cross-validation keeps the better one. Near-miss complaints should get \"no\"."),
+    ("md", "## Search score and per-language yes/no thresholds\n\nThe search score is the matcher's raw score "
+           "(scale × cosine; a sigmoid of it saturates near 1 and leaves no room for a threshold), optionally plus "
+           "log(detection probability); cross-validation keeps the better one. The yes/no answer is about the "
+           "*top-ranked* clip, as in a real search: per language, the threshold on the top score separates queries "
+           "whose top clip is right from the rest (wrong top clip, or a near-miss complaint that should get \"no\")."),
     ("code", '''\
 det_oof = preds[DET]["score"]
 def with_p(d, use_det):
-    p = sig(d.score)
-    return d.assign(p=p * d.candidate.map(det_oof).to_numpy() if use_det else p)
+    return d.assign(p=combine_det(d.score, d.candidate.map(det_oof)) if use_det else d.score.to_numpy())
 def evaluate(d):
-    own = d[d.candidate == d.clip_id]
-    thr = {l: tune_threshold(g[g.kind == "true"].p.to_numpy(), g[g.kind != "true"].p.to_numpy()) for l, g in own.groupby("lang")}
-    yes = own.p >= own.lang.map(thr)
-    return r1_by_lang(d, "p").mean(), balanced_accuracy_score(own.kind == "true", yes), thr
+    t = top1_table(d, "p")
+    thr = {l: tune_threshold(g.top[g.correct], g.top[~g.correct]) for l, g in t.groupby("lang")}
+    yes = t.top >= t.lang.map(thr)
+    return r1_by_lang(d, "p").mean(), balanced_accuracy_score(t.correct, yes), thr
 USE_DET, THR, rows = {}, {}, []
 for e in TEXT_ENCODERS:
     res = {u: evaluate(with_p(oofs[(e, PRE[e])], u)) for u in (False, True)}
     for u, (r1, ba, _) in res.items():
-        rows.append({"encoder": e, "score": "match x detection" if u else "match", "OOF R@1": r1, "near-miss bal. acc": ba})
+        rows.append({"encoder": e, "score": "match + log detection" if u else "match", "OOF R@1": r1, "top-1 yes/no bal. acc": ba})
     USE_DET[e] = res[True][0] + res[True][1] > res[False][0] + res[False][1]
     THR[e] = res[USE_DET[e]][2]
 display(pd.DataFrame(rows).round(3))
-print("Kept:", {e: "match x detection" if u else "match" for e, u in USE_DET.items()})
+print("Kept:", {e: "match + log detection" if u else "match" for e, u in USE_DET.items()})
 display(pd.DataFrame(THR).round(3))
 '''),
     ("md", "## Final matchers and test ranking\n\nEach matcher is refitted on all 198 train clips with the choices "
            "above, which are saved to `matching_choices.json` before any test score is computed. Then each test "
-           "complaint ranks the 50 test clips at their true onsets."),
+           "complaint ranks the 50 test clips at their true onsets. The second table applies the top-1 yes/no rule "
+           "to every test complaint, near-misses included: \"yes\" is right when the top clip is the true one, "
+           "\"no\" is right otherwise."),
     ("code", '''\
 final = {e: fit_matcher(cfeats, onsets, texts[e], ctrain, list(mfolds.index), mcfg(PRE[e]), DEVICE, SEED,
                         pretrained.get(e) if PRE[e] else None) for e in TEXT_ENCODERS}
 for e in TEXT_ENCODERS:
     final[e].alpha = ALPHA[e]
-CHOICES = {e: {"qvh": bool(PRE[e]), "alpha": ALPHA[e], "use_det": bool(USE_DET[e]), "thresholds": THR[e]}
-           for e in TEXT_ENCODERS}
+CHOICES = {"main_text": MAIN_TEXT, "det": DET,
+           "encoders": {e: {"qvh": bool(PRE[e]), "alpha": ALPHA[e], "use_det": bool(USE_DET[e]), "thresholds": THR[e]}
+                        for e in TEXT_ENCODERS}}
 (WORK / "matching_choices.json").write_text(json.dumps(CHOICES, indent=1))  # fixed before any test cell runs
-tq = ctest[ctest.kind == "true"].reset_index(drop=True)
+aq = ctest.reset_index(drop=True)            # true and near-miss complaints
+is_true = (aq.kind == "true").to_numpy()
+tq = aq[is_true].reset_index(drop=True)
 true_idx = tq.clip_id.map({c: i for i, c in enumerate(TEST_CLIPS)}).to_numpy()
 det_test = preds[DET]["score"]
-scores = {}
+def test_scores(model, e):
+    s = score(model, np.stack([texts[e][k] for k in aq.key]), acts_for(TEST_CLIPS, onsets, mcfg(PRE[e])), DEVICE)
+    return combine_det(s, det_test.loc[TEST_CLIPS].to_numpy()[None]) if USE_DET[e] else s
+scores, yn_rows = {}, []
 for e in TEXT_ENCODERS:
-    tx = np.stack([texts[e][k] for k in tq.key])
-    p = sig(score(final[e], tx, acts_for(TEST_CLIPS, onsets, mcfg(PRE[e])), DEVICE))
-    scores[e] = p * det_test.loc[TEST_CLIPS].to_numpy()[None] if USE_DET[e] else p
-    scores[f"{e} zero-shot"] = zero_shot_scores(tx, [act_window(cfeats[c], onsets[c]) for c in TEST_CLIPS])
+    s = test_scores(final[e], e)
+    scores[e] = s[is_true]
+    scores[f"{e} zero-shot"] = zero_shot_scores(np.stack([texts[e][k] for k in tq.key]),
+                                                [act_window(cfeats[c], onsets[c]) for c in TEST_CLIPS])
+    long = pd.DataFrame({"query": np.repeat(aq.key.to_numpy(), len(TEST_CLIPS)), "lang": np.repeat(aq.lang.to_numpy(), len(TEST_CLIPS)),
+                         "kind": np.repeat(aq.kind.to_numpy(), len(TEST_CLIPS)), "clip_id": np.repeat(aq.clip_id.to_numpy(), len(TEST_CLIPS)),
+                         "candidate": np.tile(TEST_CLIPS, len(aq)), "score": s.ravel()})
+    for l, t in top1_table(long).groupby("lang"):
+        yes = t.top >= THR[e][l]
+        yn_rows.append({"model": e, "lang": l, "queries": len(t), "top clip right": t.correct.mean(),
+                        "yes when right": yes[t.correct].mean(), "no otherwise": (~yes[~t.correct]).mean(),
+                        "bal. acc": balanced_accuracy_score(t.correct, yes)})
 rank_rows = [{"model": name, "lang": l, **ranking_metrics(s[(tq.lang == l).to_numpy()], true_idx[(tq.lang == l).to_numpy()])}
              for name, s in scores.items() for l in LANGS]
 print(f"Ranking {len(TEST_CLIPS)} test clips at their true onsets; chance R@1 = {1 / len(TEST_CLIPS):.3f}")
 display(pd.DataFrame(rank_rows).pivot(index="model", columns="lang").round(3))
+print("Top-1 yes/no on all test complaints (true and near-miss)")
+display(pd.DataFrame(yn_rows).round(3))
 '''),
     ("md", "## Near-miss complaints\n\nEach near-miss describes the right clip with one detail wrong. Pairwise "
-           "accuracy: how often the true complaint outscores its near-misses (0.5 = chance). The yes/no rates use "
-           "the per-language thresholds."),
+           "accuracy: how often the true complaint outscores its near-misses (0.5 = chance)."),
     ("code", '''\
 NM, nm_rows = {}, []
 for e in TEXT_ENCODERS:
@@ -546,13 +581,11 @@ for e in TEXT_ENCODERS:
         tr_, nr_ = [], []
         for r in q.itertuples():
             ks = [r.key] + nmk[(r.clip_id, l)][:2]
-            s = sig(score(final[e], np.stack([texts[e][k] for k in ks]), acts_for([r.clip_id], onsets, mcfg(PRE[e])), DEVICE)[:, 0])
-            s = s * det_test[r.clip_id] if USE_DET[e] else s
+            s = score(final[e], np.stack([texts[e][k] for k in ks]), acts_for([r.clip_id], onsets, mcfg(PRE[e])), DEVICE)[:, 0]
             tr_.append(s[0]); nr_.append(s[1:3])
         tr_, nr_ = np.array(tr_), np.array(nr_)
         NM[(e, l)] = (q.clip_id.to_numpy(), tr_, nr_)
-        nm_rows.append({"model": e, "lang": l, "pairwise acc": pairwise_acc(tr_, nr_),
-                        "yes on true": np.mean(tr_ >= THR[e][l]), "no on near-miss": np.mean(nr_ < THR[e][l])})
+        nm_rows.append({"model": e, "lang": l, "pairwise acc": pairwise_acc(tr_, nr_)})
 display(pd.DataFrame(nm_rows).round(3))
 '''),
     ("md", "## End to end: search the detector's acts on all 100 test videos\n\nFalse detections on normal videos "
@@ -617,6 +650,24 @@ print("true camera:", r.clip_id, "| true onset:", onsets[r.clip_id], "s")
 display(tb.head(5).round(3))
 print("answer:", "yes" if yes else "no, flag for a site visit")
 '''),
+    ("md", "## Seed spread (matching)\n\nEach final matcher is refitted with every seed in `SEEDS`, keeping the "
+           "choices above. Where QVHighlights pretraining was kept, every seed starts from the same pretrained "
+           "weights (pretrained once, at the first seed), so the spread measures the MIVIA fit only."),
+    ("code", '''\
+rows = []
+for e in TEXT_ENCODERS:
+    for s_ in SEEDS:
+        m = final[e]
+        if s_ != SEEDS[0]:
+            m = fit_matcher(cfeats, onsets, texts[e], ctrain, list(mfolds.index), mcfg(PRE[e]), DEVICE, s_,
+                            pretrained.get(e) if PRE[e] else None)
+            m.alpha = ALPHA[e]
+        sc = test_scores(m, e)[is_true]
+        for l in LANGS:
+            k = (tq.lang == l).to_numpy()
+            rows.append({"model": e, "seed": s_, "lang": l, "R@1": ranking_metrics(sc[k], true_idx[k])["R@1"]})
+display(pd.DataFrame(rows).groupby(["model", "lang"])["R@1"].agg(["mean", "std", "min", "max"]).unstack("lang").round(3))
+'''),
     ("md", "## Checks\n\nNo test clip was used in training, folds cover exactly the training videos, and every "
            "output has the expected size."),
     ("code", '''\
@@ -627,7 +678,7 @@ for bb in BACKBONES:
     assert len(pd.read_csv(OUT / f"predictions_{bb}.csv")) == len(labels)
 assert set(pd.DataFrame(rank_rows).lang) == set(LANGS) and set(pd.DataFrame(nm_rows).lang) == set(LANGS)
 assert json.loads((WORK / "matching_choices.json").read_text()) == json.loads(json.dumps(CHOICES))
-assert all(set(THR[e]) == set(LANGS) for e in TEXT_ENCODERS)
+assert all(set(THR[e]) == set(LANGS) for e in TEXT_ENCODERS) and MAIN_TEXT in TEXT_ENCODERS
 print("all checks passed")
 '''),
 ]

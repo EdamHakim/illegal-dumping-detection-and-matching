@@ -129,8 +129,14 @@ def _synthetic_inputs(root):
     comp = load_complaints(DATA / "complaints/complaints.jsonl")
     emb = np.stack([clip_dir[c] + rng.normal(scale=0.5, size=512) if k == "true" else rng.normal(size=512)
                     for c, k in zip(comp.clip_id, comp.kind)])
-    for e in ("mclip", "nllb_clip"):
+    for e in ("mclip", "nllb_clip", "nllb33_clip"):
         save_text(root / "text" / f"text_{e}.npz", list(comp.key), emb)
+    base = comp.key.str.rsplit("|", n=1).str[0]
+    en = dict(zip(base[comp.lang == "en"], comp.text[comp.lang == "en"]))
+    tr = pd.DataFrame({"key": comp.key, "lang": comp.lang, "text": comp.text,
+                       "english": [en.get(b, t) for b, t in zip(base, comp.text)]})
+    for name in ("translations.csv", "translations_nllb33.csv"):
+        tr.to_csv(root / "text" / name, index=False)
     pd.DataFrame({"backbone": ["clip", "videomae"], "clip_id": "vid0001", "seconds": 1.0, "frames": 100,
                   "fps_processed": 100.0, "peak_mem_mb": 1.0}).to_csv(root / "extract_stats.csv", index=False)
 
@@ -145,7 +151,17 @@ def test_train_notebook_smoke(tmp_path):
     for bb in ("clip", "videomae", "fusion"):
         assert (tmp_path / f"work/detection/predictions_{bb}.csv").exists()
     ch = json.loads((tmp_path / "work/matching_choices.json").read_text())
-    assert all(v["alpha"] in (0.25, 0.5, 1.0) for v in ch.values())
+    assert set(ch["encoders"]) == {"mclip", "nllb_clip", "nllb33_clip"}
+    assert ch["main_text"] in ch["encoders"]
+    assert ch["det"] in ("clip", "videomae", "fusion")
+    assert all(v["alpha"] in (0.25, 0.5, 1.0) for v in ch["encoders"].values())
+    assert all(np.isfinite(t) for v in ch["encoders"].values() for t in v["thresholds"].values())
+
+
+def test_threshold_cell_uses_top1_rule():
+    from kaggle.build_notebooks import TRAIN_CELLS
+    src = _cell(TRAIN_CELLS, "def evaluate(")
+    assert "top1_table(" in src and "sig(" not in src
 
 
 def test_train_config_retrains_when_no_previous_detector(tmp_path, monkeypatch):
