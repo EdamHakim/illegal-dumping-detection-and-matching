@@ -3,7 +3,8 @@ import pandas as pd
 import pytest
 
 from detection.head import TemporalHead
-from detection.train import (HeadConfig, cross_validate, decide, fuse_features, load_head, predictions_table, save_head,
+from detection.train import (HeadConfig, average_curves, cross_validate, decide, fuse_features, load_head, prev_matches,
+                             predictions_table, save_head,
                              tune_tau_shift)
 
 NAN = float("nan")
@@ -92,3 +93,41 @@ def test_fuse_features_concatenates_per_step():
 def test_fuse_features_truncates_to_shorter():
     f = fuse_features({"v": np.ones((6, 2))}, {"v": np.ones((5, 3))})
     assert f["v"].shape == (5, 5)
+
+
+def test_average_curves_truncates():
+    out = average_curves({"a": np.array([0.2, 0.4, 0.6])}, {"a": np.array([0.4, 0.8])})
+    assert np.allclose(out["a"], [0.3, 0.6]) and out["a"].dtype == np.float32
+
+
+def _prev(tmp_path, folds, arm="clip", skip=None):
+    for f in (f"head_{arm}.pt", f"cv_{arm}.json", f"predictions_{arm}.csv", f"oof_curves_{arm}.npz",
+              f"test_curves_{arm}.npz"):
+        if f != skip:
+            (tmp_path / f).write_text("x")
+    folds.rename("fold").rename_axis("clip_id").to_csv(tmp_path / "folds.csv")
+    return tmp_path
+
+
+FOLDS = pd.Series([0, 1], index=["v1", "v2"])
+
+
+def test_prev_matches_all_present(tmp_path):
+    assert prev_matches(_prev(tmp_path, FOLDS), "clip", FOLDS)
+
+
+def test_prev_matches_missing_curves(tmp_path):
+    assert not prev_matches(_prev(tmp_path, FOLDS, skip="oof_curves_clip.npz"), "clip", FOLDS)
+
+
+def test_prev_matches_other_folds(tmp_path):
+    prev = _prev(tmp_path, FOLDS)
+    assert not prev_matches(prev, "clip", pd.Series([1, 0], index=["v1", "v2"]))
+    assert not prev_matches(prev, "clip", pd.Series([0, 1, 0], index=["v1", "v2", "v3"]))
+    assert not prev_matches(prev, "videomae", FOLDS)
+
+
+def test_prev_matches_no_folds_file(tmp_path):
+    prev = _prev(tmp_path, FOLDS)
+    (prev / "folds.csv").unlink()
+    assert not prev_matches(prev, "clip", FOLDS)

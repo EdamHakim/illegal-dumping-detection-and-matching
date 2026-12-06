@@ -134,3 +134,22 @@ def fuse_features(a, b):
         n = min(len(a[c]), len(b[c]))
         out[c] = np.concatenate([a[c][:n], b[c][:n]], axis=1).astype(np.float32)
     return out
+
+
+def average_curves(a, b):
+    """Late fusion: per clip, the mean of two heads' probability curves, cut to the shorter length."""
+    out = {}
+    for c in a:
+        n = min(len(a[c]), len(b[c]))
+        out[c] = ((np.asarray(a[c][:n]) + np.asarray(b[c][:n])) / 2).astype(np.float32)
+    return out
+
+
+def prev_matches(prev, arm, folds):
+    """True only if a previous run saved every file of `arm` and used exactly these folds."""
+    need = [f"head_{arm}.pt", f"cv_{arm}.json", f"predictions_{arm}.csv", f"oof_curves_{arm}.npz",
+            f"test_curves_{arm}.npz", "folds.csv"]
+    if not all((prev / f).exists() for f in need):
+        return False
+    old = pd.read_csv(prev / "folds.csv", dtype={"clip_id": str}).set_index("clip_id")["fold"]
+    return old.sort_index().to_dict() == folds.sort_index().to_dict()
