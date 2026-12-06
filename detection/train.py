@@ -124,3 +124,12 @@ def load_head(path, device):
     model = TemporalHead(d["in_dim"], cfg.hidden, dropout=cfg.dropout).to(device)
     model.load_state_dict(d["state"])
     return model.eval(), cfg, d["tau"], d["shift"]
+
+
+def fuse_features(a, b):
+    """Per clip, the two backbones' step features side by side, cut to the shorter (lengths can differ by a step)."""
+    out = {}
+    for c in a:
+        n = min(len(a[c]), len(b[c]))
+        out[c] = np.concatenate([a[c][:n], b[c][:n]], axis=1).astype(np.float32)
+    return out

@@ -3,7 +3,7 @@ import pandas as pd
 import pytest
 
 from detection.head import TemporalHead
-from detection.train import (HeadConfig, cross_validate, decide, load_head, predictions_table, save_head,
+from detection.train import (HeadConfig, cross_validate, decide, fuse_features, load_head, predictions_table, save_head,
                              tune_tau_shift)
 
 NAN = float("nan")
@@ -79,3 +79,16 @@ def test_save_load_roundtrip(tmp_path):
     save_head(tmp_path / "h.pt", m, HeadConfig(hidden=32), 0.4, -0.5, 16)
     m2, cfg, tau, shift = load_head(tmp_path / "h.pt", "cpu")
     assert (tau, shift, cfg.hidden) == (0.4, -0.5, 32)
+
+
+def test_fuse_features_concatenates_per_step():
+    a = {"v1": np.ones((5, 3)), "v2": np.zeros((2, 3))}
+    b = {"v1": np.full((5, 4), 2.0), "v2": np.ones((2, 4))}
+    f = fuse_features(a, b)
+    assert f["v1"].shape == (5, 7) and f["v1"].dtype == np.float32
+    assert (f["v1"][:, :3] == 1).all() and (f["v1"][:, 3:] == 2).all()
+
+
+def test_fuse_features_truncates_to_shorter():
+    f = fuse_features({"v": np.ones((6, 2))}, {"v": np.ones((5, 3))})
+    assert f["v"].shape == (5, 5)
