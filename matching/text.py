@@ -2,11 +2,14 @@
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import torch
 
 from matching.data import text_key  # noqa: F401  (re-exported: the notebooks import keys from here)
 
 NLLB_REPO = "facebook/nllb-200-distilled-600M"
+NLLB33_REPO = "facebook/nllb-200-3.3B"
+NLLB_ENCODERS = {"nllb_clip": NLLB_REPO, "nllb33_clip": NLLB33_REPO}  # encoder name -> translator
 NLLB_CODES = {"fr": "fra_Latn", "aeb": "aeb_Arab"}
 MCLIP_REPO = "sentence-transformers/clip-ViT-B-32-multilingual-v1"
 
@@ -23,6 +26,17 @@ def translate(texts, lang, model, tokenizer, batch=16):
         gen = model.generate(**enc, forced_bos_token_id=bos, max_new_tokens=200)
         out += tokenizer.batch_decode(gen, skip_special_tokens=True)
     return out
+
+
+def english_texts(comp, translate_fn):
+    """The complaints with an `english` column: English copied, fr and aeb from `translate_fn(texts, lang)`."""
+    english = pd.Series(comp.text.to_numpy(), index=comp.key.to_numpy(), dtype=object)
+    for lang in ("fr", "aeb"):
+        m = (comp.lang == lang).to_numpy()
+        if m.any():
+            english.loc[comp.key[m].to_numpy()] = translate_fn(list(comp.text[m]), lang)
+    return pd.DataFrame({"key": comp.key.to_numpy(), "lang": comp.lang.to_numpy(), "text": comp.text.to_numpy(),
+                         "english": english.loc[comp.key].to_numpy()})
 
 
 @torch.no_grad()
