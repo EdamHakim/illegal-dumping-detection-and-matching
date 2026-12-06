@@ -8,7 +8,7 @@ import torch
 
 from matching.data import act_window, near_miss_keys, pool_steps
 from matching.metrics import combine_det
-from matching.model import FusionScorer, contrastive_loss, margin_loss, pad_acts
+from matching.model import FusionScorer, JointScorer, contrastive_loss, margin_loss, pad_acts
 
 
 @dataclass
@@ -23,6 +23,7 @@ class MatchConfig:
     jitter: float = 3.0
     pool: int = 1
     pretrain_epochs: int = 0
+    fusion: str = "mid"  # where text and video meet: late (two-tower), mid (attention pooling), early (joint)
 
 
 def _act(feats, onset, cfg):
@@ -31,7 +32,11 @@ def _act(feats, onset, cfg):
 
 
 def _new(dim, cfg, device, init):
-    return (copy.deepcopy(init) if init is not None else FusionScorer(dim, cfg.hidden)).to(device)
+    if init is not None:
+        return copy.deepcopy(init).to(device)
+    arms = {"late": lambda: FusionScorer(dim, cfg.hidden, attend=False), "mid": lambda: FusionScorer(dim, cfg.hidden),
+            "early": lambda: JointScorer(dim, cfg.hidden)}
+    return arms[cfg.fusion]().to(device)
 
 
 def fit_matcher(feats, onsets, texts, complaints, clip_ids, cfg, device, seed=0, init=None):

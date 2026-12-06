@@ -2,7 +2,10 @@ import numpy as np
 import pytest
 import torch
 
-from matching.model import FusionScorer, contrastive_loss, margin_loss, pad_acts, zero_shot_scores
+import torch.nn.functional as F
+
+from matching.model import (FusionScorer, JointScorer, contrastive_loss, margin_loss, pad_acts, trainable_params,
+                            zero_shot_scores)
 from matching.text import load_text, save_text, translate
 
 
@@ -87,3 +90,63 @@ def test_encode_clip_text_real():
     m, p = load_clip("cpu")
     e = encode_clip_text(["a man throws a bag", "a red van"], m, p, "cpu")
     assert e.shape == (2, 512) and np.allclose(np.linalg.norm(e, axis=1), 1, atol=1e-4)
+
+
+def _arms():
+    return [FusionScorer(attend=False), FusionScorer(), JointScorer()]
+
+
+def test_untrained_arms_equal_zero_shot():
+    t, acts = np.random.randn(3, 512).astype("float32"), [np.random.randn(5, 512).astype("float32") for _ in range(4)]
+    x, pad = pad_acts(acts)
+    for m in _arms():
+        m.eval()
+        s = m(torch.as_tensor(t), x, pad).detach().numpy()
+        assert np.allclose(s, m.scale.item() * zero_shot_scores(t, acts), atol=1e-4)
+
+
+def _nudge(m):
+    # one optimiser step on random data, so every correction is non-zero
+    opt = torch.optim.SGD(m.parameters(), lr=0.5)
+    x, pad = pad_acts([np.random.randn(5, 512).astype("float32") for _ in range(3)])
+    m(torch.randn(3, 512), x, pad).diagonal().sum().backward()
+    opt.step()
+    return m.eval()
+
+
+@torch.no_grad()
+def _check_padding(m):
+    t = torch.randn(2, 512)
+    short, long_ = np.random.randn(3, 512).astype("float32"), np.random.randn(5, 512).astype("float32")
+    alone = m(t, *pad_acts([short]))[:, 0]
+    padded = m(t, *pad_acts([short, long_]))[:, 0]
+    assert torch.allclose(alone, padded, atol=1e-5)
+
+
+def test_padding_does_not_change_score():
+    for m in _arms():
+        _check_padding(_nudge(m))
+
+
+def test_trained_corrections_are_nonzero():
+    t = torch.randn(2, 512)
+    a = [np.random.randn(5, 512).astype("float32")]
+    for m in _arms():
+        m = _nudge(m)
+        with torch.no_grad():
+            base = m.scale.item() * zero_shot_scores(t.numpy(), a)
+            assert not np.allclose(m(t, *pad_acts(a)).numpy(), base, atol=1e-4)
+
+
+def test_late_arm_pools_by_mean_after_training():
+    m = _nudge(FusionScorer(attend=False))
+    t, a = torch.randn(2, 512), np.random.randn(5, 512).astype("float32")
+    with torch.no_grad():
+        tt = F.normalize(t + m.adapter(t), dim=-1)
+        want = m.scale * (tt @ F.normalize(torch.as_tensor(a).mean(0), dim=0))
+        assert torch.allclose(m(t, *pad_acts([a]))[:, 0], want, atol=1e-5)
+
+
+def test_arm_sizes():
+    sizes = [trainable_params(m) for m in _arms()]
+    assert 200_000 < sizes[0] < 300_000 and 450_000 < sizes[1] < 600_000 and 450_000 < sizes[2] < 600_000

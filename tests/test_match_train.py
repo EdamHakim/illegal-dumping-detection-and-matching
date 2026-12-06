@@ -2,10 +2,10 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from matching.data import text_key
+from matching.data import act_window, text_key
 from matching.metrics import end_to_end_hits, pairwise_acc, ranking_metrics, tune_threshold
 from matching.model import FusionScorer
-from matching.train import MatchConfig, cross_validate_matcher, score, search
+from matching.train import MatchConfig, cross_validate_matcher, fit_matcher, score, search
 
 
 def synthetic_match(n_clips=20, dim=16, seed=0):
@@ -95,3 +95,19 @@ def test_search_det_prob_zero_ranks_last_finite():
     cand = pd.DataFrame({"clip_id": ["a", "b"], "onset": [3.0, 7.0], "det_prob": [0.0, 1.0]})
     table, _ = search(np.ones(8), "aeb", m, cand, [np.ones((4, 8)), np.ones((4, 8))], {"aeb": 0.0}, "cpu")
     assert table.clip_id.tolist() == ["b", "a"] and np.isfinite(table.score).all()
+
+
+@pytest.mark.parametrize("fusion", ["late", "mid", "early"])
+def test_fit_and_search_every_arm(fusion):
+    feats, onsets, texts, comp, folds = synthetic_match()
+    cfg = MatchConfig(hidden=16, epochs=1, batch=4, fusion=fusion)
+    m = fit_matcher(feats, onsets, texts, comp, list(folds.index), cfg, "cpu")
+    assert type(m).__name__ == {"late": "FusionScorer", "mid": "FusionScorer", "early": "JointScorer"}[fusion]
+    assert hasattr(m, "q") == (fusion == "mid")
+    clips = list(folds.index[:3])
+    acts = [act_window(feats[c], onsets[c]) for c in clips]
+    s = score(m, np.stack([texts[k] for k in comp.key[:4]]), acts, "cpu")
+    assert s.shape == (4, 3) and np.isfinite(s).all()
+    cand = pd.DataFrame({"clip_id": clips, "onset": [onsets[c] for c in clips], "det_prob": 1.0})
+    tb, _ = search(texts[comp.key.iloc[0]], comp.lang.iloc[0], m, cand, acts, {comp.lang.iloc[0]: 0.0}, "cpu")
+    assert tb.score.is_monotonic_decreasing
