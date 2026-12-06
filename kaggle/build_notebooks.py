@@ -39,19 +39,24 @@ EXTRACT_CELLS = [
            "| `mivia/clip/<clip>.npz` | one 512-number CLIP image vector per 0.5 s step of each of the 500 MIVIA videos |\n"
            "| `mivia/videomae/<clip>.npz` | one 768-number VideoMAE vector per 0.5 s step (16 frames around the step) |\n"
            "| `text/text_mclip.npz` | a multilingual CLIP vector for every complaint (en, fr, Derja) |\n"
-           "| `text/text_nllb_clip.npz`, `text/translations.csv` | complaints translated to English with NLLB, then "
-           "CLIP text vectors |\n"
+           "| `text/text_nllb_clip.npz`, `text/translations.csv` | complaints translated to English with NLLB-600M, "
+           "then CLIP text vectors |\n"
+           "| `text/text_nllb33_clip.npz`, `text/translations_nllb33.csv` | the same with the larger NLLB-3.3B "
+           "translator |\n"
            "| `text/text_qvh_*.npz` | QVHighlights query vectors, for optional matcher pretraining |\n"
            "| `extract_stats.csv` | speed and peak GPU memory per video |\n\n"
            "**How to run:** attach the `o2-data` dataset, choose a GPU (T4), turn Internet on (the weights download "
            "from Hugging Face), then *Save & Run All*. The first cell holds the settings: remove an entry from "
-           "`TEXT_ENCODERS` to skip that encoder. Videos already done in this session are skipped, so re-running a "
-           "cell after an error continues where it stopped; a new session starts again from the first video."),
+           "`TEXT_ENCODERS` to skip that encoder. If the `o2-features` dataset is attached too, its files are copied "
+           "in first and only what is missing is computed (for example only the NLLB-3.3B texts); upload the new "
+           "zip as a new version of `o2-features`. Videos already done are skipped, so re-running a cell after an "
+           "error continues where it stopped."),
     ("code", COMMON_CONFIG + '''\
 FEATURES = WORK / "features"
 BACKBONES = ["clip", "videomae"]
 # add "mclip_xlmr" to compare M-CLIP in CV (needs: pip install multilingual-clip)
-TEXT_ENCODERS = [e for e in os.environ.get("O2_TEXT_ENCODERS", "mclip,nllb_clip").split(",") if e]
+TEXT_ENCODERS = [e for e in os.environ.get("O2_TEXT_ENCODERS", "mclip,nllb_clip,nllb33_clip").split(",") if e]
+PREV_FEATURES = find_input("O2_PREV_FEATURES", "extract_stats.csv", "o2-features")  # optional: reuse its files
 LIMIT = 2 if SMOKE else None
 '''),
     ("md", "## Environment and labels\n\nPrints the library versions and the GPU, then loads the MIVIA labels for "
@@ -64,6 +69,9 @@ print("torch", torch.__version__, "| transformers", transformers.__version__, "|
 all_labels = load_labels()
 labels = all_labels.head(LIMIT) if LIMIT else all_labels
 print(len(labels), "videos")
+if PREV_FEATURES.exists():
+    shutil.copytree(PREV_FEATURES, FEATURES, dirs_exist_ok=True)
+    print("reused", sum(1 for f in FEATURES.rglob("*") if f.is_file()), "files from", PREV_FEATURES)
 '''),
     ("md", "## Sanity check: VideoMAE weights\n\nVideoMAE's checkpoint stores its attention biases under names that "
            "some `transformers` versions do not recognise. If they were dropped, the features would be wrong with no "
@@ -101,6 +109,8 @@ for bb in BACKBONES:
     done = extract_all(dict(zip(labels.clip_id, labels.video_path)), FEATURES / "mivia" / bb, fn)
     print(bb, "extracted now:", len(done))
 stats_file = WORK / "extract_stats.csv"
+if not stats_file.exists() and (FEATURES / "extract_stats.csv").exists():
+    shutil.copy(FEATURES / "extract_stats.csv", stats_file)  # keep the reused speed table
 st = pd.DataFrame(stats, columns=["backbone", "clip_id", "seconds", "frames", "fps_processed", "peak_mem_mb"])
 if stats_file.exists():
     st = pd.concat([pd.read_csv(stats_file), st], ignore_index=True)
@@ -109,43 +119,69 @@ shutil.copy(stats_file, FEATURES / "extract_stats.csv")
 st.groupby("backbone")[["fps_processed", "peak_mem_mb"]].agg(["mean", "max"])
 '''),
     ("md", "## Complaint texts\n\nEvery complaint (true descriptions and near-misses, in English, French and "
-           "Tunisian Derja) becomes one vector, in two ways, so `train.ipynb` can compare them:\n"
+           "Tunisian Derja) becomes one vector, in three ways, so `train.ipynb` can compare them:\n"
            "- **mclip**: a multilingual CLIP text encoder reads each language directly;\n"
-           "- **nllb_clip**: NLLB translates French and Derja to English first, then the CLIP text encoder reads the "
-           "English. The translations are saved in `translations.csv`, and the first Derja ones are shown below so "
-           "you can judge their quality.\n\n"
+           "- **nllb_clip**: NLLB-600M (distilled) translates French and Derja to English first, then the CLIP text "
+           "encoder reads the English. The translations are saved in `translations.csv`;\n"
+           "- **nllb33_clip**: the same with NLLB-3.3B, the largest NLLB model, saved in `translations_nllb33.csv`. "
+           "If it cannot load on this machine, the distilled 1.3B model is used instead and the cell says so.\n\n"
+           "The first Derja translations are shown below so you can judge their quality. An encoder whose file "
+           "already exists is skipped.\n\n"
            "Both kinds of vector live in the same space as the CLIP image vectors above, which is what lets a "
            "complaint be compared with a video."),
     ("code", '''\
+def need(name):
+    return not (TEXT / name).exists()
+def clip_text_model():
+    global cm, cp
+    if "cm" not in globals():
+        cm, cp = load_clip(DEVICE)
+    return cm, cp
+def mclip_model():
+    global st_model
+    if "st_model" not in globals():
+        from sentence_transformers import SentenceTransformer
+        st_model = SentenceTransformer(MCLIP_REPO, device=DEVICE)
+    return st_model
+'''),
+    ("code", '''\
+TEXT = FEATURES / "text"
+TEXT.mkdir(parents=True, exist_ok=True)
 comp = load_complaints(DATA / "complaints" / "complaints.jsonl")
 if LIMIT:
     comp = comp.groupby("lang").head(4)
-TEXT = FEATURES / "text"
-TEXT.mkdir(parents=True, exist_ok=True)
-if "mclip" in TEXT_ENCODERS:
-    from sentence_transformers import SentenceTransformer
-    st_model = SentenceTransformer(MCLIP_REPO, device=DEVICE)
-    save_text(TEXT / "text_mclip.npz", list(comp.key), encode_mclip(list(comp.text), st_model))
-if "mclip_xlmr" in TEXT_ENCODERS:
+if "mclip" in TEXT_ENCODERS and need("text_mclip.npz"):
+    save_text(TEXT / "text_mclip.npz", list(comp.key), encode_mclip(list(comp.text), mclip_model()))
+if "mclip_xlmr" in TEXT_ENCODERS and need("text_mclip_xlmr.npz"):
     from multilingual_clip import pt_multilingual_clip
     xl = pt_multilingual_clip.MultilingualCLIP.from_pretrained("M-CLIP/XLM-Roberta-Large-Vit-B-32").eval()
     xt = transformers.AutoTokenizer.from_pretrained("M-CLIP/XLM-Roberta-Large-Vit-B-32")
     with torch.no_grad():
         e = np.concatenate([xl.forward(list(comp.text[i:i + 32]), xt).numpy() for i in range(0, len(comp), 32)])
     save_text(TEXT / "text_mclip_xlmr.npz", list(comp.key), e / np.linalg.norm(e, axis=1, keepdims=True))
-if "nllb_clip" in TEXT_ENCODERS:
+TRANSLATIONS = {"nllb_clip": "translations.csv", "nllb33_clip": "translations_nllb33.csv"}
+FALLBACK = {"nllb33_clip": "facebook/nllb-200-distilled-1.3B"}  # pre-declared, if the 3.3B model cannot load
+for e, repo in NLLB_ENCODERS.items():
+    if e not in TEXT_ENCODERS or not need(f"text_{e}.npz"):
+        continue
     from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
-    tok = AutoTokenizer.from_pretrained(NLLB_REPO)
-    nllb = AutoModelForSeq2SeqLM.from_pretrained(NLLB_REPO).to(DEVICE).eval()
-    english = pd.Series(comp.text.to_numpy(), index=comp.key.to_numpy())
-    for lang in ("fr", "aeb"):
-        m = (comp.lang == lang).to_numpy()
-        english.loc[comp.key[m].to_numpy()] = translate(list(comp.text[m]), lang, nllb, tok)
-    tr = pd.DataFrame({"key": comp.key, "lang": comp.lang, "text": comp.text,
-                       "english": english.loc[comp.key].to_numpy()})
-    tr.to_csv(TEXT / "translations.csv", index=False)
-    cm, cp = load_clip(DEVICE)
-    save_text(TEXT / "text_nllb_clip.npz", list(comp.key), encode_clip_text(list(tr.english), cm, cp, DEVICE))
+    dtype = torch.float16 if DEVICE == "cuda" else torch.float32
+    try:
+        nllb = AutoModelForSeq2SeqLM.from_pretrained(repo, dtype=dtype).to(DEVICE).eval()
+    except (OSError, RuntimeError) as err:
+        if e not in FALLBACK:
+            raise
+        print(repo, "could not load:", err, "- using", FALLBACK[e])
+        repo = FALLBACK[e]
+        nllb = AutoModelForSeq2SeqLM.from_pretrained(repo, dtype=dtype).to(DEVICE).eval()
+    tok = AutoTokenizer.from_pretrained(repo)
+    tr = english_texts(comp, lambda texts, lang: translate(texts, lang, nllb, tok))
+    del nllb
+    if DEVICE == "cuda":
+        torch.cuda.empty_cache()
+    tr.to_csv(TEXT / TRANSLATIONS[e], index=False)
+    save_text(TEXT / f"text_{e}.npz", list(comp.key), encode_clip_text(list(tr.english), *clip_text_model(), DEVICE))
+    print(e, "translated with", repo)
     display(tr[tr.lang == "aeb"].head(5))
 '''),
     ("md", "## QVHighlights queries\n\nQVHighlights is a public set of YouTube videos with English sentences that "
@@ -158,16 +194,17 @@ qvh = pd.concat([pd.read_json(ann / f"highlight_{s}_release.jsonl", lines=True) 
 if LIMIT:
     qvh = qvh.head(5)
 qkeys = qvh.qid.astype(str).tolist()
-if "mclip" in TEXT_ENCODERS:
-    save_text(TEXT / "text_qvh_mclip.npz", qkeys, encode_mclip(list(qvh["query"]), st_model))
-if "nllb_clip" in TEXT_ENCODERS:
-    save_text(TEXT / "text_qvh_clip.npz", qkeys, encode_clip_text(list(qvh["query"]), cm, cp, DEVICE))
+if "mclip" in TEXT_ENCODERS and need("text_qvh_mclip.npz"):
+    save_text(TEXT / "text_qvh_mclip.npz", qkeys, encode_mclip(list(qvh["query"]), mclip_model()))
+if {"nllb_clip", "nllb33_clip"} & set(TEXT_ENCODERS) and need("text_qvh_clip.npz"):  # both read English with CLIP
+    save_text(TEXT / "text_qvh_clip.npz", qkeys, encode_clip_text(list(qvh["query"]), *clip_text_model(), DEVICE))
 print(len(qkeys), "queries")
 '''),
     ("md", "## Output check and archive\n\nChecks that every video has a feature file for each backbone and every "
            "complaint has a vector for each text encoder, then zips the whole `features/` folder into "
-           "`o2-features.zip`.\n\n**Next:** download `o2-features.zip` from this notebook's output and upload it as a "
-           "new private Kaggle dataset named `o2-features`; `train.ipynb` reads from it. Keep an unzipped copy in "
+           "`o2-features.zip`.\n\n**Next:** download `o2-features.zip` from this notebook's output and upload it as the "
+           "private Kaggle dataset `o2-features` (a new version if it already exists); `train.ipynb` reads from "
+           "it. Keep an unzipped copy in "
            "your local data folder under `features/`."),
     ("code", '''\
 for bb in BACKBONES:

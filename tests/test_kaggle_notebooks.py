@@ -172,8 +172,9 @@ def test_qvh_cell_encodes_query_column(tmp_path):
     seen = []
     enc = lambda texts, *a: seen.extend(texts) or np.ones((len(texts), 4))
     ns = {"pd": pd, "DATA": tmp_path, "TEXT": tmp_path, "LIMIT": None, "TEXT_ENCODERS": ["mclip", "nllb_clip"],
-          "save_text": save_text, "encode_mclip": enc, "encode_clip_text": enc,
-          "st_model": None, "cm": None, "cp": None, "DEVICE": "cpu"}
+          "save_text": save_text, "encode_mclip": enc, "encode_clip_text": enc, "DEVICE": "cpu",
+          "need": lambda name: not (tmp_path / name).exists(), "mclip_model": lambda: None,
+          "clip_text_model": lambda: (None, None)}
     exec(next(src for kind, src in EXTRACT_CELLS if kind == "code" and "highlight_" in src), ns)
     assert seen[:2] == ["a man dumps a bag", "a red car"]
     assert len(load_text(tmp_path / "text_qvh_mclip.npz")) == 2
@@ -195,3 +196,53 @@ def test_config_finds_datasets_wherever_kaggle_mounts_them(tmp_path, monkeypatch
     exec(TRAIN_CONFIG, ns)
     assert os.environ["O2_DATA"] == str(inp / "o2-data") and ns["DATA"] == inp / "o2-data"
     assert ns["FEATURES"] == inp / "o2-features" and ns["PREV"] == inp / "o2-detection"
+
+
+def _cell(cells, marker):
+    return next(src for kind, src in cells if kind == "code" and marker in src)
+
+
+def test_extract_qvh_cell_loads_clip_itself(tmp_path):
+    """With the complaint encoders skipped (their files exist), the QVH cell must still load CLIP on its own."""
+    import pandas as pd
+    from kaggle.build_notebooks import EXTRACT_CELLS
+    from matching.text import load_text, save_text
+    ann = tmp_path / "annotations/moment_detr/data"
+    ann.mkdir(parents=True)
+    for i, s in enumerate(("train", "val")):
+        pd.DataFrame({"qid": [i], "query": ["a man dumps a bag"]}).to_json(
+            ann / f"highlight_{s}_release.jsonl", orient="records", lines=True)
+    loads = []
+    ns = {"pd": pd, "DATA": tmp_path, "TEXT": tmp_path, "LIMIT": None, "TEXT_ENCODERS": ["nllb_clip"], "DEVICE": "cpu",
+          "save_text": save_text, "load_clip": lambda d: loads.append(d) or ("model", "proc"),
+          "encode_clip_text": lambda texts, m, p, d: np.ones((len(texts), 4)) if (m, p) == ("model", "proc") else None}
+    exec(_cell(EXTRACT_CELLS, "def clip_text_model"), ns)
+    exec(_cell(EXTRACT_CELLS, "highlight_"), ns)
+    assert loads == ["cpu"] and len(load_text(tmp_path / "text_qvh_clip.npz")) == 2
+
+
+@pytest.mark.skipif(not (DATA.is_dir() and cached("clip") and cached("videomae")), reason="data or weights missing")
+def test_extract_reuses_previous_features(tmp_path):
+    import shutil
+    import zipfile
+    import pandas as pd
+    from complaints.labels import load_labels
+    from matching.data import load_complaints
+    from matching.text import load_text, save_text
+    prev = tmp_path / "prev"
+    for bb in ("clip", "videomae"):
+        (prev / "mivia" / bb).mkdir(parents=True)
+        for c in load_labels().clip_id.head(2):
+            shutil.copy(DATA / "features/mivia" / bb / f"{c}.npz", prev / "mivia" / bb / f"{c}.npz")
+    keys = list(load_complaints(DATA / "complaints/complaints.jsonl").groupby("lang").head(4).key)
+    save_text(prev / "text/text_mclip.npz", keys, np.full((len(keys), 4), 7.0))
+    save_text(prev / "text/text_qvh_mclip.npz", ["1"], np.ones((1, 4)))
+    pd.DataFrame({"backbone": ["clip", "videomae"], "clip_id": "marker", "seconds": 1.0, "frames": 1,
+                  "fps_processed": 1.0, "peak_mem_mb": 1.0}).to_csv(prev / "extract_stats.csv", index=False)
+    work = tmp_path / "work"
+    _run("extract_features.ipynb", {"O2_DATA": str(DATA), "O2_WORK": str(work), "O2_SMOKE": "1",
+                                    "O2_TEXT_ENCODERS": "mclip", "O2_PREV_FEATURES": str(prev)}, tmp_path)
+    assert all((v == 7.0).all() for v in load_text(work / "features/text/text_mclip.npz").values())
+    assert pd.read_csv(work / "features/extract_stats.csv").clip_id.tolist() == ["marker", "marker"]
+    assert "text/text_mclip.npz" in zipfile.ZipFile(work / "o2-features.zip").namelist()
+
