@@ -1,6 +1,6 @@
 # O2 fusion comparison: where the modalities meet (design)
 
-Status: reviewed; open question answered by the user (winner deployed). Awaiting approval. Builds on `2026-12-05-o2-defensible-improvements-design.md` (all of it is built and
+Status: reviewed twice (author, then a fresh reviewer); open question answered by the user (winner deployed). Awaiting approval. Builds on `2026-12-05-o2-defensible-improvements-design.md` (all of it is built and
 committed).
 
 ## Intent
@@ -62,8 +62,11 @@ The arms, as rows in every detection table, are `clip`, `videomae`, `fusion_earl
 - **`fusion_mid`** (new head variant):
   - Each stream has its own `LayerNorm`, then a `Linear` to `hidden / 2` (64) with dropout, then one residual
     `Conv1d` with GELU.
-  - The two 64-wide streams are concatenated (128) and go through the rest of `TemporalHead`: the remaining 2 convs,
-    the attention layer and the output.
+  - The two 64-wide streams are concatenated (128) and go through the whole shared trunk of `TemporalHead`: all
+    3 convs, the attention layer and the output.
+  - That gives about 504k parameters, between `clip` (about 445k), `videomae` (about 478k) and `fusion_early`
+    (about 545k). With only 2 shared convs it would be about 422k, the smallest arm, and a loss could then be blamed
+    on capacity.
   - Input is the same 1280-d fused features, split at 512.
   - The per-stream normalisation and conv are what make it differ from early fusion. Two per-stream linears summed
     would equal one linear over the concatenation.
@@ -98,12 +101,18 @@ by `alpha`:
   - The current `FusionScorer`: the text adapter plus text-guided attention over the act's steps.
   - Its "mivia only" out-of-fold run already exists in the CV cell and is reused, not rerun.
 - **early (joint transformer, new class):**
-  - The text embedding and each act step are projected to `hidden`, plus a learned type embedding (text or video)
-    and a step-position embedding.
-  - One `TransformerEncoderLayer` runs over `[text, step 1 … step T]`.
+  - It keeps the same zero-initialised text adapter as late and mid: `t' = normalize(t + alpha × adapter(t))`. The
+    arms then differ only in where text and video meet, not in whether the text is adapted.
+  - The adapted text and each act step are projected to 128, plus a learned type embedding (text or video) and a
+    step-position embedding.
+  - One `TransformerEncoderLayer` (width 128, 4 heads, feed-forward 256 = 2 × width, as `TemporalHead` does) runs
+    over `[text, step 1 … step T]`.
   - A linear layer reads the text token and outputs a scalar. That layer is zero-initialised, so the untrained
     model is exactly zero-shot.
-  - Score = `scale × cos(text, mean steps) + alpha × correction`.
+  - Score = `scale × cos(t', mean steps) + alpha × correction`. `alpha` scales both the adapter and the
+    correction, as it scales both parts in `FusionScorer`.
+  - That is about 0.53M parameters, against about 0.5M for mid and about 0.26M for late (the adapter only; late
+    has no attention by construction). PyTorch's default feed-forward width of 2048 would make it about 1.6M.
   - Its forward takes Q texts and A acts and returns Q×A, the same interface as `FusionScorer`. So
     `fit_matcher`, `score`, `cross_validate_matcher` and the losses are unchanged.
 
@@ -159,10 +168,14 @@ demo.
 Like the detector, the text–video arm with the best mean out-of-fold R@1 becomes the matcher `MAIN_TEXT` uses.
 The user chose this over "analysis only" so that every choice in the project is made by out-of-fold score.
 
-- **Candidates.** late, early, and mid as currently deployed (with QVHighlights if CV kept it for `MAIN_TEXT`).
-  - The mid arm without QVHighlights stays in the comparison table, so the fusion stages are compared at equal
-    conditions.
-  - It is not a separate deployment candidate: the existing CV already chose between mid with and without QVH.
+- **How the winner is chosen (fixed after the fresh review).** The fusion stage is chosen at equal conditions:
+  late, mid and early, all without QVHighlights, each at its own best `alpha`, by mean out-of-fold R@1.
+  - If mid wins, the deployed matcher is mid with QVHighlights where the existing CV kept it.
+  - If late or early wins, that arm is deployed, without QVHighlights.
+  - Letting deployed mid-with-QVH compete directly would give mid a pretrained head start, which the anti-goals rule
+    out. Its out-of-fold score was also already maximised over QVH on and off, on top of `alpha`.
+  - One bias remains and is disclosed: `MAIN_TEXT` was picked as the encoder with the best mid score, which flatters
+    mid on that encoder a little.
 - **Order of choices.**
   1. Text encoder, chosen with the mid arm, as today.
   2. Fusion stage for that encoder.
@@ -179,10 +192,36 @@ The user chose this over "analysis only" so that every choice in the project is 
 - **Encoder bootstrap.** When the winner is not mid, the `MAIN_TEXT`-vs-other-encoders rows compare different
   architectures, and the write-up says so. The fair, equal-conditions comparison is the fusion section's.
 
+## Calls made after the fresh review (author's)
+
+1. **Hyperparameters were fixed in advance.** The `MatchConfig` values (lr, epochs, hidden, margin, jitter) and
+   `HeadConfig` values date from the first training commits (2026-12-01), before any real-data run. Pool 4 matches
+   QVHighlights' 2 s clips. So "same budget" doesn't secretly favour the incumbents, and no per-arm grid is added.
+   - The residual (zero-shot-start) design was shaped after seeing out-of-fold results. All three matcher arms now
+     share it.
+   - A known risk, to disclose: the joint transformer may be undertrained at the shared lr and epochs. Because it
+     starts at zero-shot, the worst case is that it stays near zero-shot.
+2. **Folds must match to reuse PREV.** Each run saves its fold assignment (`folds.csv`). A head is reused from PREV
+   only when PREV's folds are identical to this run's. Otherwise it is retrained. Folds depend on `SCENE_THR`,
+   which is set by eye, so a reused head could otherwise carry out-of-fold curves from a different split into late
+   fusion, `DET` and the out-of-fold bootstrap.
+3. **Reword "the bias is shared".** The notebook text claiming the out-of-fold selection bias is shared changes:
+   - early and mid tune `pos_len` on their own out-of-fold curves;
+   - late's two `pos_len` values were tuned per component, not on the fused curve;
+   - `DET` is the best of five on that same set.
+
+   The text says the out-of-fold comparison leans slightly towards arms with more selection steps.
+4. **Real pair counts.**
+   - Detector, per split (test and out-of-fold): 6 fusion-vs-backbone pairs, 3 fusion-vs-fusion pairs and
+     videomae−clip, so 10 pairs.
+   - Matcher: 3 pairs per language.
+
+   The write-up gives these counts with the no-correction caveat.
+5. **Runtime.** Every existing PREV lacks saved curves, so the first run retrains every head. Expect about
+   60–70 min on a T4.
+
 ## Left to the builder
 
 - Exact names of the new classes and the config switch for the mid head (suggested: `HeadConfig.split`, where 0
   means one stream). It must save and load through `save_head`/`load_head`.
-- Hidden size and number of heads of the early matcher (suggested: `hidden` = 256, 4 heads, dropout 0.1). Its
-  parameter count is reported either way.
 - Table layout and wording.
