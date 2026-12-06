@@ -21,6 +21,7 @@ class HeadConfig:
     pos_len: float = 4.0
     video_weight: float = 0.5
     dropout: float = 0.2
+    split: int = 0  # > 0: two-stream (mid fusion) head, split at this feature index
 
 
 def _batch(seqs, device):
@@ -38,7 +39,7 @@ def fit_head(feats, labels, cfg, device, seed=0):
     rng = np.random.default_rng(seed)
     rows = labels.reset_index(drop=True)
     in_dim = feats[rows.clip_id[0]].shape[1]
-    model = TemporalHead(in_dim, cfg.hidden, dropout=cfg.dropout).to(device)
+    model = TemporalHead(in_dim, cfg.hidden, dropout=cfg.dropout, split=cfg.split).to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
     tg = [step_targets(len(feats[r.clip_id]), r.onset, bool(r.label), cfg.pos_len) for r in rows.itertuples()]
     for _ in range(cfg.epochs):
@@ -121,7 +122,7 @@ def save_head(path, model, cfg, tau, shift, in_dim):
 def load_head(path, device):
     d = torch.load(path, map_location=device, weights_only=False)
     cfg = HeadConfig(**d["cfg"])
-    model = TemporalHead(d["in_dim"], cfg.hidden, dropout=cfg.dropout).to(device)
+    model = TemporalHead(d["in_dim"], cfg.hidden, dropout=cfg.dropout, split=cfg.split).to(device)
     model.load_state_dict(d["state"])
     return model.eval(), cfg, d["tau"], d["shift"]
 

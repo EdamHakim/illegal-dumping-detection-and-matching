@@ -3,6 +3,7 @@ import pytest
 import torch
 
 from detection.head import TemporalHead, head_loss
+from detection.train import HeadConfig, load_head, save_head
 from detection.targets import step_targets
 
 
@@ -49,3 +50,25 @@ def test_loss_ignores_masked_out_steps():
     l1 = head_loss(torch.tensor([[-3., 3., -1., -2.]]), target, mask, pad, lab)
     l2 = head_loss(torch.tensor([[-3., 3., 0.5, -9.]]), target, mask, pad, lab)
     assert torch.isclose(l1, l2)
+
+
+def test_two_stream_head_shape_and_size():
+    m = TemporalHead(1280, split=512)
+    x, pad = torch.randn(2, 7, 1280), torch.zeros(2, 7, dtype=torch.bool)
+    assert m(x, pad).shape == (2, 7)
+    n = sum(p.numel() for p in m.parameters())
+    assert 480_000 < n < 530_000
+
+
+def test_single_stream_head_unchanged():
+    assert sum(p.numel() for p in TemporalHead(1280).parameters()) == sum(
+        p.numel() for p in TemporalHead(1280, split=0).parameters())
+
+
+def test_two_stream_head_save_load(tmp_path):
+    cfg = HeadConfig(epochs=1, split=512)
+    m = TemporalHead(1280, cfg.hidden, dropout=cfg.dropout, split=512)
+    save_head(tmp_path / "h.pt", m, cfg, 0.5, 0.0, 1280)
+    m2, cfg2, _, _ = load_head(tmp_path / "h.pt", "cpu")
+    assert cfg2.split == 512
+    assert all(torch.equal(a, b) for a, b in zip(m.state_dict().values(), m2.state_dict().values()))
