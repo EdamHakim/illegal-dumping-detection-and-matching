@@ -308,6 +308,8 @@ display(pd.crosstab(folds, train.set_index("clip_id").loc[folds.index, "event_ty
     ("code", '''\
 test_curves, oof_curves, choice, heads = {}, {}, {}, {}
 for a in TRAINED:
+    # shortcut: a reused arm keeps the onset rule and tau/shift of the run that made it; set RETRAIN_DETECTION
+    # after changing decide or tune_tau_shift
     if not RETRAIN_DETECTION and prev_matches(PREV, a, folds):
         for f in (f"head_{a}.pt", f"cv_{a}.json", f"predictions_{a}.csv", f"oof_curves_{a}.npz", f"test_curves_{a}.npz"):
             shutil.copy(PREV / f, OUT / f)

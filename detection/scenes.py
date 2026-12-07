@@ -53,7 +53,9 @@ def make_folds(labels, groups, k=5):
         raise ValueError(f"largest scene has {g.value_counts().max()} of {len(labels)} clips, more than a fold: "
                          "raise SCENE_THR")
     folds = pd.Series(-1, index=labels["clip_id"].to_numpy(), name="fold")
-    cv = StratifiedGroupKFold(k)  # shuffle=True left folds of 32 to 136 of 400 clips
+    # no shuffle: sklearn 1.7 shuffles the per-group class counts but not the group ids, so groups were
+    # placed by another group's counts (folds of 32 to 136 of 400 clips, unstratified)
+    cv = StratifiedGroupKFold(k)
     for f, (_, te) in enumerate(cv.split(labels, y, g)):
         folds.iloc[te] = f
     return folds
