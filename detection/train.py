@@ -88,10 +88,10 @@ def predictions_table(curves, labels, tau, shift):
 
 
 def tune_tau_shift(curves, labels, dt=5.0, taus=np.round(np.arange(0.05, 0.96, 0.05), 2),
-                   shifts=np.arange(-3.0, 3.01, 0.5)):
+                   shifts=np.arange(-3.0, 3.01, 0.5), f1_tol=0.01):
     lab = labels.set_index("clip_id").loc[list(curves)]
     ends = np.array([(len(c) - 1) * STEP for c in curves.values()])  # onsets capped as in decide
-    best = None
+    grid = []
     for tau in taus:
         hits = [decide(c, tau, 0.0) for c in curves.values()]
         is_dump = np.array([h[0] for h in hits])
@@ -99,11 +99,12 @@ def tune_tau_shift(curves, labels, dt=5.0, taus=np.round(np.arange(0.05, 0.96, 0
         for s in shifts:
             df = pd.DataFrame({"label": lab.label.to_numpy(bool), "onset": lab.onset.to_numpy(float),
                                "is_dump": is_dump, "pred_onset": np.clip(base + s, 0.0, ends)})
-            f1 = score_detections(df, dt)["f1"]
-            key = (f1, -abs(s), tau)
-            if best is None or key > best[0]:
-                best = (key, float(tau), float(s), f1)
-    return best[1], best[2], best[3]
+            m = score_detections(df, dt)
+            grid.append((m["f1"], m["D"] if m["tp"] else np.inf, float(tau), float(s)))
+    # within f1_tol of the best F1, keep the lowest D: F1 alone drifts to late shifts the +10 s window forgives
+    best = max(g[0] for g in grid)
+    f1, _, tau, shift = min((g for g in grid if g[0] >= best - f1_tol), key=lambda g: (g[1], -g[0], abs(g[3]), -g[2]))
+    return tau, shift, f1
 
 
 def cross_validate(feats, labels, folds, cfg, device, seed=0):

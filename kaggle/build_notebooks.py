@@ -300,8 +300,10 @@ display(pd.crosstab(folds, train.set_index("clip_id").loc[folds.index, "event_ty
            "A head saved by a previous run is reused only if that run used exactly these folds. "
            "Cross-validation picks the target length around the onset (`POS_LENS`), the score threshold "
            "`tau` and the onset shift (the onset is the first step above `tau` plus the shift, capped at the "
-           "video's last step); then one head is fitted on all 400 training videos. The matcher in Part 2 "
-           "searches the acts of the arm with the best out-of-fold F1 (`DET`), so the test split plays no "
+           "video's last step). Among the `tau` and shift settings within 0.01 out-of-fold F1 of the best, the "
+           "one with the lowest onset error D is kept: F1 alone drifts to late shifts, since the contest window "
+           "forgives detections up to 10 s late. Then one head is fitted on all 400 training videos. The matcher "
+           "in Part 2 searches the acts of the arm with the best out-of-fold F1 (`DET`), so the test split plays no "
            "part in that choice."),
     ("code", '''\
 test_curves, oof_curves, choice, heads = {}, {}, {}, {}

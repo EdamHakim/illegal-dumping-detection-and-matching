@@ -68,7 +68,20 @@ def test_tune_caps_onsets_like_decide():
 
 def test_tune_finds_known_shift():
     tau, shift, f1 = tune_tau_shift(early_curves(), early_labels(), dt=3)
-    assert f1 == 1.0 and 0.1 < tau <= 0.9 and shift == 0.0  # 1 s early is inside dt = 3 already
+    assert f1 == 1.0 and 0.1 < tau <= 0.9 and shift == 1.0  # every shift from -2 to 3 hits; +1 is exact (D = 0)
+
+
+def test_tune_prefers_accurate_onsets_within_f1_tol():
+    # 199 clips fire at their onset; one fires 6 s early and needs shift >= 1 to count, which costs every other clip 1 s
+    curves = {}
+    for i in range(200):
+        x = np.zeros(40)
+        x[20 if i else 8:] = 0.9
+        curves[f"d{i}"] = x
+    labels = pd.DataFrame({"clip_id": list(curves), "label": True, "onset": 10.0})
+    tau, shift, f1 = tune_tau_shift(curves, labels)
+    assert shift == 0.0 and f1 == pytest.approx(0.995)    # 0.005 below the best F1, D = 0
+    assert tune_tau_shift(curves, labels, f1_tol=0.0)[1] == 1.0  # F1 alone takes the shift
 
 
 def test_predictions_table_layout():
