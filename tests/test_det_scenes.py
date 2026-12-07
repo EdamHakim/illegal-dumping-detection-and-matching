@@ -58,6 +58,14 @@ def test_folds_keep_groups_and_both_labels():
         assert lab.loc[f[f == k].index].nunique() == 2
 
 
+def test_folds_balanced_with_uneven_scenes():
+    labels, _ = toy_train(400)
+    sizes = np.random.default_rng(0).integers(1, 12, size=400)
+    groups = dict(zip(labels.clip_id, np.repeat(np.arange(400), sizes)[:400]))
+    f = make_folds(labels, groups, k=5).value_counts()
+    assert f.max() - f.min() <= sizes.max()  # the real split gave 32 to 136 clips per fold when shuffled
+
+
 def test_folds_deterministic():
     labels, groups = toy_train(80)
     assert make_folds(labels, groups).equals(make_folds(labels, groups))

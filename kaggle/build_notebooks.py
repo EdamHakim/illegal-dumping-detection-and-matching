@@ -284,7 +284,7 @@ sizes = pd.Series(groups).value_counts()
 print(len(sizes), "scenes over", len(groups), "train clips; largest:", sizes.head(5).tolist())
 print("train/test near-duplicates at SCENE_THR (vid0340/vid0358 ~ vid0359/vid0395 are known):")
 display(cross_split_pairs(emb, labels, SCENE_THR).round(3))
-folds = make_folds(train, groups, k=FOLDS, seed=SEED)
+folds = make_folds(train, groups, k=FOLDS)
 folds.rename_axis("clip_id").to_csv(OUT / "folds.csv")  # a previous run's heads are reused only with these folds
 display(pd.crosstab(folds, train.set_index("clip_id").loc[folds.index, "event_type"]))
 '''),
