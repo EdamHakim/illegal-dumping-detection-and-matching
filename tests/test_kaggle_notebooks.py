@@ -291,6 +291,12 @@ def test_matching_cells_use_arm():
     assert "OOF[e]" in src and "oofs[(e, PRE[e])])" not in src
 
 
+def test_curve_examples_hits_are_contest_hits():
+    from kaggle.build_notebooks import TRAIN_CELLS
+    cell = next(c for k, c in TRAIN_CELLS if k == "code" and "picks = " in c)
+    assert "T.onset[c] - 5 <= p.onset[c] <= T.onset[c] + 10" in cell  # flagged but outside the window is a miss
+
+
 def test_fusion_markdown_discloses_choices():
     from kaggle.build_notebooks import TRAIN_CELLS
     md = " ".join(c for k, c in TRAIN_CELLS if k == "md")

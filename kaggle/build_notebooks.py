@@ -441,11 +441,13 @@ for s in SEEDS:
 seed_f1 = pd.DataFrame(rows)
 display(seed_f1.groupby("model").f1.agg(["mean", "std", "min", "max"]).round(3))
 '''),
-    ("md", "## Example score curves\n\nThe chosen detector's score over time for two flagged dumping videos, two "
-           "missed ones and two false alarms. Green: true onset; red dashes: predicted onset; dotted: threshold."),
+    ("md", "## Example score curves\n\nThe chosen detector's score over time for two hits (predicted onset inside "
+           "the contest window at Δt = 5 s), two dumping videos it did not flag and two false alarms. Green: true "
+           "onset; red dashes: predicted onset; dotted: threshold."),
     ("code", '''\
 p, tau = preds[DET], choice[DET]["tau"]
-picks = ([(c, "hit") for c in T.index if T.label[c] and p.is_dump[c]][:2]
+hit = lambda c: T.onset[c] - 5 <= p.onset[c] <= T.onset[c] + 10  # contest window at dt = 5 s
+picks = ([(c, "hit") for c in T.index if T.label[c] and p.is_dump[c] and hit(c)][:2]
          + [(c, "missed") for c in T.index if T.label[c] and not p.is_dump[c]][:2]
          + [(c, "false alarm") for c in T.index if not T.label[c] and p.is_dump[c]][:2])
 fig, axes = plt.subplots(1, max(1, len(picks)), figsize=(3.2 * max(1, len(picks)), 2.6), squeeze=False)
