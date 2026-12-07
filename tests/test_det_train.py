@@ -52,8 +52,18 @@ def test_decide():
     c = np.array([0.1, 0.2, 0.7, 0.9, 0.3])
     assert decide(c, 0.5, 0.0) == (True, 1.0)
     assert decide(c, 0.5, -2.0) == (True, 0.0)            # floored at 0
+    assert decide(c, 0.5, 5.0) == (True, 2.0)             # capped at the last step
     ok, on = decide(c, 0.95, 0.0)
     assert not ok and np.isnan(on)
+
+
+def test_tune_caps_onsets_like_decide():
+    # a fires at 9 s (true 0 s) and needs shift <= 1 unless capped at 9.5 s; b fires at 2 s (true 5 s), needs >= 2.5
+    a, b = np.zeros(20), np.zeros(20)
+    a[18:], b[4:] = 0.9, 0.9
+    labels = pd.DataFrame({"clip_id": ["a", "b"], "label": [True, True], "onset": [0.0, 5.0]})
+    tau, shift, f1 = tune_tau_shift({"a": a, "b": b}, labels, dt=0.5)
+    assert f1 == 1.0 and shift >= 2.5
 
 
 def test_tune_finds_known_shift():

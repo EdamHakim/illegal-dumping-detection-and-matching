@@ -299,7 +299,8 @@ display(pd.crosstab(folds, train.set_index("clip_id").loc[folds.index, "event_ty
            "`POS_LENS` grid and `HEAD_EPOCHS`; `params` gives each head's size (late counts both of its heads). "
            "A head saved by a previous run is reused only if that run used exactly these folds. "
            "Cross-validation picks the target length around the onset (`POS_LENS`), the score threshold "
-           "`tau` and the onset shift; then one head is fitted on all 400 training videos. The matcher in Part 2 "
+           "`tau` and the onset shift (the onset is the first step above `tau` plus the shift, capped at the "
+           "video's last step); then one head is fitted on all 400 training videos. The matcher in Part 2 "
            "searches the acts of the arm with the best out-of-fold F1 (`DET`), so the test split plays no "
            "part in that choice."),
     ("code", '''\

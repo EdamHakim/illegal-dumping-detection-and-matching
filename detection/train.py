@@ -74,7 +74,7 @@ def decide(curve, tau, shift, step=STEP):
     curve = np.asarray(curve)
     if curve.max() < tau:
         return False, float("nan")
-    return True, max(0.0, float(np.argmax(curve >= tau)) * step + shift)
+    return True, min(max(0.0, float(np.argmax(curve >= tau)) * step + shift), (len(curve) - 1) * step)
 
 
 def predictions_table(curves, labels, tau, shift):
@@ -90,6 +90,7 @@ def predictions_table(curves, labels, tau, shift):
 def tune_tau_shift(curves, labels, dt=5.0, taus=np.round(np.arange(0.05, 0.96, 0.05), 2),
                    shifts=np.arange(-3.0, 3.01, 0.5)):
     lab = labels.set_index("clip_id").loc[list(curves)]
+    ends = np.array([(len(c) - 1) * STEP for c in curves.values()])  # onsets capped as in decide
     best = None
     for tau in taus:
         hits = [decide(c, tau, 0.0) for c in curves.values()]
@@ -97,7 +98,7 @@ def tune_tau_shift(curves, labels, dt=5.0, taus=np.round(np.arange(0.05, 0.96, 0
         base = np.array([h[1] for h in hits])
         for s in shifts:
             df = pd.DataFrame({"label": lab.label.to_numpy(bool), "onset": lab.onset.to_numpy(float),
-                               "is_dump": is_dump, "pred_onset": np.maximum(0.0, base + s)})
+                               "is_dump": is_dump, "pred_onset": np.clip(base + s, 0.0, ends)})
             f1 = score_detections(df, dt)["f1"]
             key = (f1, -abs(s), tau)
             if best is None or key > best[0]:
