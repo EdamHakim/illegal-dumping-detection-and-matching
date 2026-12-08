@@ -42,6 +42,16 @@ def test_head_padding_invariant():
     assert torch.allclose(a, b, atol=1e-5)
 
 
+@pytest.mark.parametrize("split", [0, 512])
+def test_head_cannot_see_where_the_clip_ends(split):
+    """MIVIA clips stop soon after the act: a head that sees the clip's ends learns to score them as dumping."""
+    torch.manual_seed(0)
+    h = TemporalHead(1280, split=split).eval()
+    x = torch.randn(1, 1, 1280).repeat(1, 12, 1)  # one step repeated: nothing but position differs
+    out = h(x, torch.zeros(1, 12, dtype=torch.bool))
+    assert torch.allclose(out, out[:, :1].expand_as(out), atol=1e-5)
+
+
 def test_loss_ignores_masked_out_steps():
     target = torch.tensor([[0., 1., 0., 0.]])
     mask = torch.tensor([[True, True, False, False]])
