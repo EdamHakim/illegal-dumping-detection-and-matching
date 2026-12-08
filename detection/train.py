@@ -56,6 +56,7 @@ def fit_head(feats, labels, cfg, device, seed=0):
             loss = head_loss(model(x, pad), y, m, pad, vl, cfg.video_weight)
             opt.zero_grad()
             loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)  # unclipped, a late step can collapse it to 0.5
             opt.step()
     return model.eval()
 
