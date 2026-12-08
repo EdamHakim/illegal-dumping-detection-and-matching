@@ -16,13 +16,18 @@ from pathlib import Path
 # Paths: Kaggle defaults; tests override them through environment variables.
 INPUT = Path(os.environ.get("O2_INPUT", "/kaggle/input"))
 def find_input(env, marker, name):
-    """The env var if set, else the attached dataset holding `marker` (Kaggle's mount paths change between versions)."""
+    """The env var if set, else the attached dataset holding `marker` (Kaggle's mount paths change between versions;
+    os.walk also enters inputs mounted as symlinks, which pathlib's ** skips)."""
     if os.environ.get(env):
         return Path(os.environ[env])
-    hit = next(INPUT.glob(f"**/{marker}"), None)
-    return hit.parent if hit else INPUT / name
+    hit = next((root for root, dirs, files in os.walk(INPUT, followlinks=True) if marker in dirs + files), None)
+    return Path(hit) if hit else INPUT / name
 os.environ.setdefault("O2_DATA", str(find_input("O2_DATA", "MIVIA-IWDD-500", "o2-data")))  # MIVIA-IWDD-500/, complaints/, annotations/, features/QVHighlight
 DATA = Path(os.environ["O2_DATA"])
+if not any((DATA / "MIVIA-IWDD-500").glob("*/labels/*.json")):  # else load_labels returns an empty table
+    raise FileNotFoundError(f"no MIVIA-IWDD-500/*/labels/*.json under {DATA}: attach the o2-data dataset or set "
+                            f"O2_DATA. {INPUT} holds {sorted(str(p.relative_to(INPUT)) for p in INPUT.glob('*/*'))}")
+print("data:", DATA)
 WORK = Path(os.environ.get("O2_WORK", "/kaggle/working"))
 SMOKE = os.environ.get("O2_SMOKE") == "1"                       # tiny local test run
 SEED = 0
@@ -222,6 +227,7 @@ TRAIN_CONFIG = COMMON_CONFIG + '''\
 FEATURES = find_input("O2_FEATURES", "extract_stats.csv", "o2-features")  # output of extract_features.ipynb
 PREV = find_input("O2_PREV", "cv_videomae.json", "o2-detection")         # a previous run's detection/ folder
 RETRAIN_DETECTION = os.environ.get("O2_RETRAIN") == "1" or not PREV.exists()  # False reuses PREV
+print("features:", FEATURES, "| previous run:", PREV if PREV.exists() else "none")
 SCENE_THR = 0.90          # set by eye from the closest-pairs sheet below
 DET_ARMS = ["clip", "videomae", "fusion_early", "fusion_mid", "fusion_late"]  # two backbones, three ways to fuse them
 TRAINED = DET_ARMS[:4]    # fusion_late trains nothing: it averages the clip and videomae heads

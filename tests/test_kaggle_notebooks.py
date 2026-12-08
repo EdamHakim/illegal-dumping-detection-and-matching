@@ -206,18 +206,49 @@ def test_qvh_cell_encodes_query_column(tmp_path):
     assert len(load_text(tmp_path / "text_qvh_mclip.npz")) == 2
 
 
-def test_config_finds_datasets_wherever_kaggle_mounts_them(tmp_path, monkeypatch):
-    from kaggle.build_notebooks import TRAIN_CONFIG
-    inp = tmp_path / "input" / "datasets" / "someone"
-    for name, marker in (("o2-data", "MIVIA-IWDD-500/x"), ("o2-features", "extract_stats.csv"),
-                         ("o2-detection", "cv_videomae.json")):
-        (inp / name / marker).parent.mkdir(parents=True, exist_ok=True)
-        (inp / name / marker).write_text("")
+def _kaggle_env(tmp_path, monkeypatch):
+    """Inputs under tmp_path/input and no path env vars, as on Kaggle."""
     monkeypatch.setenv("O2_INPUT", str(tmp_path / "input"))
     for k in ("O2_DATA", "O2_FEATURES", "O2_PREV"):
         monkeypatch.setenv(k, "")  # recorded first, so monkeypatch restores what the cell sets
         monkeypatch.delenv(k)
     monkeypatch.setenv("O2_WORK", str(tmp_path))
+
+
+def test_config_stops_and_lists_inputs_when_data_is_missing(tmp_path, monkeypatch):
+    """Without the check, load_labels returned an empty table and the run died later on a missing column."""
+    from kaggle.build_notebooks import TRAIN_CONFIG
+    (tmp_path / "input" / "o2-features" / "mivia").mkdir(parents=True)
+    _kaggle_env(tmp_path, monkeypatch)
+    with pytest.raises(FileNotFoundError, match=r"o2-data dataset.*o2-features"):
+        exec(TRAIN_CONFIG, {})
+
+
+def test_config_finds_datasets_mounted_as_symlinks(tmp_path, monkeypatch):
+    """pathlib's ** never enters a symlinked folder, so a symlinked mount was invisible to the search."""
+    from kaggle.build_notebooks import TRAIN_CONFIG
+    labels = tmp_path / "mnt" / "o2-data" / "MIVIA-IWDD-500" / "train" / "labels"
+    labels.mkdir(parents=True)
+    (labels / "vid0001.json").write_text("")
+    (tmp_path / "input").mkdir()
+    try:
+        (tmp_path / "input" / "o2-data").symlink_to(tmp_path / "mnt" / "o2-data", target_is_directory=True)
+    except OSError:
+        pytest.skip("this user cannot create symlinks")
+    _kaggle_env(tmp_path, monkeypatch)
+    ns = {}
+    exec(TRAIN_CONFIG, ns)
+    assert ns["DATA"] == tmp_path / "input" / "o2-data"
+
+
+def test_config_finds_datasets_wherever_kaggle_mounts_them(tmp_path, monkeypatch):
+    from kaggle.build_notebooks import TRAIN_CONFIG
+    inp = tmp_path / "input" / "datasets" / "someone"
+    for name, marker in (("o2-data", "MIVIA-IWDD-500/train/labels/vid0001.json"),
+                         ("o2-features", "extract_stats.csv"), ("o2-detection", "cv_videomae.json")):
+        (inp / name / marker).parent.mkdir(parents=True, exist_ok=True)
+        (inp / name / marker).write_text("")
+    _kaggle_env(tmp_path, monkeypatch)
     ns = {}
     exec(TRAIN_CONFIG, ns)
     assert os.environ["O2_DATA"] == str(inp / "o2-data") and ns["DATA"] == inp / "o2-data"
