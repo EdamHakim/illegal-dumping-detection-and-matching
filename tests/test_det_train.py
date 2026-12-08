@@ -1,6 +1,7 @@
 import numpy as np
 import pandas as pd
 import pytest
+import torch
 
 from detection.head import TemporalHead
 from detection.train import (HeadConfig, average_curves, cross_validate, decide, fuse_features, load_head, prev_matches,
@@ -124,10 +125,10 @@ def test_average_curves_truncates():
 
 
 def _prev(tmp_path, folds, arm="clip", skip=None):
-    for f in (f"head_{arm}.pt", f"cv_{arm}.json", f"predictions_{arm}.csv", f"oof_curves_{arm}.npz",
-              f"test_curves_{arm}.npz"):
+    for f in (f"cv_{arm}.json", f"predictions_{arm}.csv", f"oof_curves_{arm}.npz", f"test_curves_{arm}.npz"):
         if f != skip:
             (tmp_path / f).write_text("x")
+    save_head(tmp_path / f"head_{arm}.pt", TemporalHead(4, hidden=8), HeadConfig(hidden=8), 0.5, 0.0, 4)
     folds.rename("fold").rename_axis("clip_id").to_csv(tmp_path / "folds.csv")
     return tmp_path
 
@@ -148,6 +149,14 @@ def test_prev_matches_other_folds(tmp_path):
     assert not prev_matches(prev, "clip", pd.Series([1, 0], index=["v1", "v2"]))
     assert not prev_matches(prev, "clip", pd.Series([0, 1, 0], index=["v1", "v2", "v3"]))
     assert not prev_matches(prev, "videomae", FOLDS)
+
+
+def test_prev_matches_refuses_heads_of_older_code(tmp_path):
+    prev = _prev(tmp_path, FOLDS)
+    d = torch.load(prev / "head_clip.pt", weights_only=False)
+    del d["version"]  # saved before HEAD_VERSION: a different head or training, so it must be retrained
+    torch.save(d, prev / "head_clip.pt")
+    assert not prev_matches(prev, "clip", FOLDS)
 
 
 def test_prev_matches_no_folds_file(tmp_path):

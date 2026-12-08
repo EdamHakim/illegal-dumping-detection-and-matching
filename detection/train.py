@@ -11,6 +11,9 @@ from detection.sampling import STEP
 from detection.targets import step_targets
 
 
+HEAD_VERSION = 2  # bump when TemporalHead or fit_head changes: prev_matches then refuses heads saved before
+
+
 @dataclass
 class HeadConfig:
     hidden: int = 128
@@ -119,7 +122,8 @@ def cross_validate(feats, labels, folds, cfg, device, seed=0):
 
 
 def save_head(path, model, cfg, tau, shift, in_dim):
-    torch.save({"state": model.state_dict(), "cfg": asdict(cfg), "tau": tau, "shift": shift, "in_dim": in_dim}, path)
+    torch.save({"state": model.state_dict(), "cfg": asdict(cfg), "tau": tau, "shift": shift, "in_dim": in_dim,
+                "version": HEAD_VERSION}, path)
 
 
 def load_head(path, device):
@@ -149,10 +153,12 @@ def average_curves(a, b):
 
 
 def prev_matches(prev, arm, folds):
-    """True only if a previous run saved every file of `arm` and used exactly these folds."""
+    """True only if a previous run saved every file of `arm`, used exactly these folds and this HEAD_VERSION."""
     need = [f"head_{arm}.pt", f"cv_{arm}.json", f"predictions_{arm}.csv", f"oof_curves_{arm}.npz",
             f"test_curves_{arm}.npz", "folds.csv"]
     if not all((prev / f).exists() for f in need):
         return False
     old = pd.read_csv(prev / "folds.csv", dtype={"clip_id": str}).set_index("clip_id")["fold"]
-    return old.sort_index().to_dict() == folds.sort_index().to_dict()
+    if old.sort_index().to_dict() != folds.sort_index().to_dict():
+        return False
+    return torch.load(prev / f"head_{arm}.pt", map_location="cpu", weights_only=False).get("version") == HEAD_VERSION
