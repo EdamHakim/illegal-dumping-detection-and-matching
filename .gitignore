@@ -9,3 +9,4 @@ __pycache__/
 .ipynb_checkpoints/
 .superpowers/
 .pytest_cache/
+kaggle/train run.ipynb
