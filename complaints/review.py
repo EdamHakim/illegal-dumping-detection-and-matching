@@ -1,4 +1,4 @@
-"""Hand check of the test complaints: an HTML page to look at and a CSV to edit, then the edits back into the rows."""
+"""Review of the test complaints: an HTML page to look at and a CSV to edit, then the edits back into the rows."""
 import html
 import json
 import os

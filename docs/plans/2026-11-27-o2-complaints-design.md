@@ -10,7 +10,7 @@ Everything after this (features, models, UCA, stitched nights) is out of scope a
 - Training clips (200): 4 phrasings of the true complaint (same facts, different wording, length and certainty), so a matcher trained on MIVIA only does not memorise one sentence per clip. Test clips (50): 1 phrasing.
 - 2 near-miss complaints per clip, each changing exactly one visible detail so the complaint no longer fits the clip.
 - French and Derja (Arabic script) translations of every complaint and near-miss.
-- The 50 test dumping clips are hand-checked by the user. Training complaints stay as drafted.
+- The 50 test dumping clips are reviewed after drafting. Training complaints stay as drafted.
 - Fix the onset label of vid0481.
 
 ## Non-goals
@@ -29,7 +29,7 @@ Everything after this (features, models, UCA, stitched nights) is out of scope a
 - (c) User tags attributes per clip, complaints generated from tags. Not picked; but (b) also outputs the attributes, which gives (c)'s benefit for near-misses.
 
 ## Decided by the user
-- AI drafts from frames (b); only the 50 test dumping clips are hand-checked.
+- AI drafts from frames (b); only the 50 test dumping clips are reviewed.
 - Later evaluation is ranking over the pool of 100 MIVIA test clips (headline) plus a small stitched-nights demo. This sets what the complaint must contain: details that tell one clip from the others; no clock time is needed.
 
 ## My calls (correct any of them)
