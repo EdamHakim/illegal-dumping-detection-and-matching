@@ -69,7 +69,7 @@ Two official labels put the onset after the end of the video. Save our correctio
 No complaint data exists for these videos, so the texts are synthetic. Claude drafted them in English from 8 frames of each clip and translated them to French and Derja, using the prompts in `complaints/prompts/`. They are not real reports from citizens.
 
 - 248 dumping clips, 4,014 texts: true complaints, and near-misses that are wrong in exactly one detail.
-- The 450 test texts were reviewed with AI help.
+- The 450 test texts were reviewed after drafting.
 - Two training clips have no complaints because they show the same event as a test clip.
 
 ## Setup and tests
