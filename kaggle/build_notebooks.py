@@ -247,7 +247,8 @@ if SMOKE:
 TRAIN_CELLS = [
     ("md", "# O2 detection and complaint matching\n\nPart 1 detects dumping acts and their onset in every MIVIA "
            "video. Part 2 matches citizen complaints (en, fr, Derja) to detected acts. Every choice is made by "
-           "5-fold scene-grouped cross-validation on the 400 training videos; the test split is scored once.\n\n"
+           "5-fold scene-grouped cross-validation on the 400 training videos, never on test scores, although "
+           "test scores from earlier runs were seen during development.\n\n"
            "**Outputs:** `detection/` (heads, predictions, CV choices, folds, score curves) and `matching_choices.json`."),
     ("code", TRAIN_CONFIG),
     ("md", "# Part 1: detection\n\n`vid0340` and `vid0358` stay in detection training (the official split is "

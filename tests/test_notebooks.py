@@ -1,3 +1,5 @@
+import json
+import re
 from pathlib import Path
 
 import nbformat
@@ -23,9 +25,25 @@ def test_notebook_runs():
                    resources={"metadata": {"path": str(NB.parent)}}).execute()  # raises on any error cell
 
 
-@pytest.mark.parametrize("path", ["notebooks/01_complaints.ipynb", "kaggle/extract_features.ipynb", "kaggle/train.ipynb"])
-def test_no_image_outputs(path):
-    """Outputs can show MIVIA frames, which we have no license to publish."""
-    nb = nbformat.read(NB.parents[1] / path, as_version=4)
-    found = [k for c in nb.cells for o in c.get("outputs", []) for k in o.get("data", {}) if k.startswith("image/")]
-    assert not found
+ROOT = NB.parents[1]
+
+
+def media(nb):
+    """Pictures or video saved in a notebook: they can show MIVIA frames, which we have no license to publish."""
+    saved = json.dumps([[c.get("outputs"), c.get("attachments")] for c in nb.cells])
+    return re.findall(r'"(?:image|video)/|data:(?:image|video)/', saved)
+
+
+@pytest.mark.parametrize("cell", [
+    {"outputs": [{"data": {"image/png": "x"}}]},
+    {"outputs": [{"data": {"text/html": "<img src='data:image/jpeg;base64,x'>"}}]},
+    {"outputs": [{"data": {"video/mp4": "x"}}]},
+    {"attachments": {"a.png": {"image/png": "x"}}}])
+def test_media_is_found_wherever_it_hides(cell):
+    assert media(nbformat.from_dict({"cells": [cell]}))
+
+
+def test_no_media_in_any_notebook():
+    saved = [p for p in ROOT.glob("*/*.ipynb") if p.parent.name != "data" and p.name != "train run.ipynb"]  # that run is git-ignored
+    assert len(saved) >= 3
+    assert not [p.name for p in saved if media(nbformat.read(p, as_version=4))]

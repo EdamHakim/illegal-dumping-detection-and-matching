@@ -24,7 +24,7 @@ From a Kaggle run on 2026-12-08, on the official MIVIA-IWDD-500 test split (100 
 | Late fusion (used by the search) | 0.727 | 2.42 s |
 | Baseline: always the median onset | 0.507 | 2.85 s |
 
-Every model beats the baseline, but paired bootstrap on 100 videos cannot tell the models apart. Late fusion was chosen on out-of-fold F1 on the training split, not on these test scores.
+Every model beats the baseline, but paired bootstrap on 100 videos cannot tell the models apart. Late fusion was chosen on out-of-fold F1 on the training split, not on these test scores. Test scores from earlier runs were seen during development, so treat all test numbers as slightly optimistic.
 
 **Matching** with the deployed model (complaints translated to English, then CLIP text features):
 
@@ -36,10 +36,13 @@ Every model beats the baseline, but paired bootstrap on 100 videos cannot tell t
 | Chance | 0.02 | | 0.50 |
 
 - *R@1, true onsets*: how often the right clip ranks first among the 50 dumping clips.
-- *R@1, end to end*: the same, searching the acts the detector found in all 100 videos.
+- *R@1, end to end*: how often the top result is the right clip with its onset inside the contest window, searching the 38 acts the detector found in all 100 videos. An act it missed cannot be found.
 - *Near-miss accuracy*: how often the true complaint scores above one that is wrong in one detail.
 
-With 50 test clips these numbers are rough: the 95 % interval for English R@1 starts at 0.24.
+With 50 test clips these numbers are rough: the 95 % interval for English R@1 is 0.24 to 0.52. Two limits matter:
+
+- **Training the matcher is not a proven gain.** Its R@1 is only 0.04 to 0.08 above zero-shot CLIP with the same translations, which these clips cannot tell apart from no difference.
+- **Two test clips have a near-duplicate in the detector's training data.** Without them, late-fusion F1 is 0.714 and matching R@1 is 0.35 (English), 0.40 (French) and 0.23 (Derja).
 
 ## Data
 
@@ -47,12 +50,19 @@ No dataset files are in this repo. The code reads them from `data/`, or from the
 
 | Folder | Content | Source |
 |---|---|---|
-| `MIVIA-IWDD-500/` | videos and labels in `{train,test}/{videos,labels}/` | its authors, [MIVIA Lab](https://mivia.unisa.it/iwddcontest2027/) |
+| `MIVIA-IWDD-500/` | videos and labels in `{train,test}/{videos,labels}/` | its authors, [MiviaLab/IllegalWasteDumping](https://github.com/MiviaLab/IllegalWasteDumping) |
 | `annotations/moment_detr/data/` | QVHighlights annotations (CC BY-NC-SA 4.0) | [moment_detr](https://github.com/jayleicn/moment_detr) |
-| `features/QVHighlight/clip/` | QVHighlights CLIP features | [moment_detr](https://github.com/jayleicn/moment_detr) |
+| `features/QVHighlight/clip/` | QVHighlights CLIP features | [moment_detr](https://github.com/jayleicn/moment_detr), where the folder is called `clip_features/` |
 | `complaints/` | the complaint texts, `complaints.jsonl` | made for this project, not published |
 
-The complaint file and our two label corrections (`MIVIA-IWDD-500/labels_fixes.json`) are not published, so the results above cannot be reproduced from this repo alone.
+The complaint file is not published. Both Kaggle notebooks need it, so the results above cannot be reproduced from this repo alone.
+
+Two official labels put the onset after the end of the video. Save our corrections as `MIVIA-IWDD-500/labels_fixes.json`:
+
+```json
+{"vid0481": {"timestamp": 10, "note": "original 17 is past the clip end"},
+ "vid0185": {"timestamp": 10, "note": "original 12 is past the last video frame"}}
+```
 
 ### How the complaints were made
 
@@ -60,7 +70,7 @@ No complaint data exists for these videos, so the texts are synthetic. Claude dr
 
 - 248 dumping clips, 4,014 texts: true complaints, and near-misses that are wrong in exactly one detail.
 - The 450 test texts were reviewed with AI help.
-- Two training clips were dropped because they show the same event as a test clip.
+- Two training clips have no complaints because they show the same event as a test clip.
 
 ## Setup and tests
 
@@ -80,13 +90,13 @@ Tests that need the data or the model weights are skipped when those are missing
    - `o2-features`: made in step 2.
 
    The notebooks find each attached dataset wherever Kaggle mounts it.
-2. Run `kaggle/extract_features.ipynb` on a T4 with internet on; the weights download from Hugging Face. Use "Save & Run All". Download `o2-features.zip`, unzip it into `features/` in the data folder, and upload it as `o2-features`.
-3. Run `kaggle/train.ipynb` once with `RETRAIN_DETECTION = True`. Look at the closest-pairs contact sheet; if the scene groups look wrong, change `SCENE_THR` and run again.
+2. Attach `o2-data` and run `kaggle/extract_features.ipynb` on a T4 with internet on; the weights download from Hugging Face. Use "Save & Run All". Download `o2-features.zip`, unzip it into `features/` in the data folder, and upload it as `o2-features`.
+3. Attach `o2-data` and `o2-features`, and run `kaggle/train.ipynb` once with `RETRAIN_DETECTION = True`. Look at the closest-pairs contact sheet; if the scene groups look wrong, change `SCENE_THR` and run again.
 4. Download `WORK/detection/` into `detection/` in the data folder and upload it as `o2-detection`. Later runs with `RETRAIN_DETECTION = False` then reuse the frozen detector.
 
 Each notebook holds all the code it runs and imports nothing from this project. After changing a module, rebuild the notebooks and import them into Kaggle again.
 
-Do not commit notebooks with image outputs: they contain dataset frames, and a test refuses them.
+Do not commit notebooks with image outputs: they contain dataset frames. The tests catch this, so run them before you commit.
 
 ## Citations
 

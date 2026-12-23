@@ -24,8 +24,8 @@ Detection is built and frozen first; matching reads its output. The long UCA vid
     reloads the saved detector instead of retraining it, so matching can be tuned without redoing detection.
 
   The training notebook also is the report: results tables, example score curves, example searches, breakdowns,
-  and a closing `## Checks` cell of asserts. The user saves both, run with outputs, back into the repo; a test checks
-  they were saved without error outputs (Kaggle paths can't run here).
+  and a closing `## Checks` cell of asserts. Both stay in the repo without outputs, which would show
+  dataset frames; a test checks this (Kaggle paths can't run here).
 
 ## Non-goals
 - UCA long videos, stitched nights.

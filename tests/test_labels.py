@@ -9,6 +9,10 @@ from complaints.labels import load_labels
 pytestmark = pytest.mark.skipif(not (paths.DATA / "MIVIA-IWDD-500/train/labels").is_dir(), reason="real data not present")
 
 
+needs_fixes = pytest.mark.skipif(not (paths.DATA / "MIVIA-IWDD-500/labels_fixes.json").exists(),
+                                 reason="labels_fixes.json missing (see README)")
+
+
 def test_counts():
     df = load_labels()
     assert len(df) == 500
@@ -35,12 +39,14 @@ def test_fix_applied(tmp_path, monkeypatch):
     assert load_labels().set_index("clip_id").loc["vid0481", "onset"] == 7.0
 
 
+@needs_fixes
 def test_onsets_inside_clip():
     d = load_labels().query("label")
     bad = d[(d.onset < 0) | (d.onset >= d.duration)]
     assert bad.empty, bad[["clip_id", "onset", "duration"]].to_string()
 
 
+@needs_fixes
 def test_onsets_inside_video():
     """Label durations can include the audio track (vid0185: 12.32 s label, 11.85 s of video), so check the real stream."""
     import cv2
