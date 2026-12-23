@@ -21,3 +21,11 @@ def test_notebook_runs():
     nb = nbformat.read(NB, as_version=4)
     NotebookClient(nb, timeout=600, kernel_name="python3",
                    resources={"metadata": {"path": str(NB.parent)}}).execute()  # raises on any error cell
+
+
+@pytest.mark.parametrize("path", ["notebooks/01_complaints.ipynb", "kaggle/extract_features.ipynb", "kaggle/train.ipynb"])
+def test_no_image_outputs(path):
+    """Outputs can show MIVIA frames, which we have no license to publish."""
+    nb = nbformat.read(NB.parents[1] / path, as_version=4)
+    found = [k for c in nb.cells for o in c.get("outputs", []) for k in o.get("data", {}) if k.startswith("image/")]
+    assert not found
