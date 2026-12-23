@@ -1,4 +1,6 @@
-"""Validate, merge and store complaint rows (schema in docs/plans/2026-11-27-o2-complaints-plan.md, Global Constraints)."""
+"""Validate, merge and store complaint rows.
+
+Row keys: clip_id, split, kind, phrasing, lang, text, attrs, changed_field, old, new, checked."""
 import json
 import re
 from pathlib import Path

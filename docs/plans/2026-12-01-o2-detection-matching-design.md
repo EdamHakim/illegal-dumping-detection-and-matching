@@ -51,7 +51,7 @@ Detection is built and frozen first; matching reads its output. The long UCA vid
 - **Leak in the official split:** train vid0340 and vid0358 show the same events as test vid0359 and vid0395. The
   official split is kept for comparability; test scores are also reported without vid0359 and vid0395.
 - **Compute:** training and feature extraction on Kaggle (P100 16 GB or 2×T4, about 30 GPU h/week, 12 h sessions).
-  The user's laptop has an RTX 4050 6 GB, enough for training the small head on cached features.
+  A laptop with an RTX 4050 6 GB is enough for training the small head on cached features.
 
 ## Detection scoring protocol (contest rules)
 - A detection p in a dumping video is a true positive if g − Δt ≤ p ≤ g + 10 s (g = labelled onset). A detection in a
@@ -156,7 +156,7 @@ Detection is built and frozen first; matching reads its output. The long UCA vid
 ### Facts that constrain matching
 - Complaints: `DATA/complaints/complaints.jsonl`, 4,014 rows over 248 dumping clips (198 train, 50 test). Train clips
   have 4 phrasings of the true complaint; test clips 1. Every clip has 2 near-misses (one detail wrong). Each text in
-  en, fr and aeb (Derja). The 450 test texts are hand-checked. vid0340 and vid0358 have no complaints (leak drop).
+  en, fr and aeb (Derja). The 450 test texts are reviewed. vid0340 and vid0358 have no complaints (leak drop).
 - Normal videos have no complaints; they appear only as distractor candidates when the detector fires on them.
 
 ### My calls (correct any of them)
