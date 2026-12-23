@@ -3,7 +3,7 @@
 # only a verified file is renamed to its final name. Rerun at any time: finished files are skipped, partial ones resume.
 # All of it is needed: UCA (O2 pre-training) annotates 1,854 UCF-Crime videos, 910 of them normal ones from the Training-Normal parts.
 # The HF loading script ucf_crime.py and .gitattributes are not fetched. Exit code 1 means some file is still missing.
-# usage: python ucf_crime_download.py "DL project/Data/Module 5/O2/UCF-Crime"
+# usage: python scripts/ucf_crime_download.py data/UCF-Crime
 import os, sys, hashlib, subprocess, glob, time
 from huggingface_hub import HfApi
 

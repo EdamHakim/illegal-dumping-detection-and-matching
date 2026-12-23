@@ -16,7 +16,7 @@ def test_saved_without_errors():
     assert not any(o.output_type == "error" for c in code for o in c.get("outputs", []))
 
 
-@pytest.mark.skipif(not DATA.is_dir(), reason="real data not present")
+@pytest.mark.skipif(not (DATA / "complaints/complaints.jsonl").exists(), reason="real data not present")
 def test_notebook_runs():
     nb = nbformat.read(NB, as_version=4)
     NotebookClient(nb, timeout=600, kernel_name="python3",

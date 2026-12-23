@@ -4,6 +4,8 @@ import pytest
 from complaints.frames import contact_sheet, frame_times
 from paths import DATA
 
+VID1 = DATA / "MIVIA-IWDD-500/train/videos/vid0001.mp4"
+
 
 @pytest.mark.parametrize("dur,onset,fps", [(5.77, 4, 30), (20.0, 0, 25), (10.0, 9, 25), (6.0, 3, 30),
                                            (2.9, 1, 23.98), (2.9, 2, 23.98), (79.83, 70, 30), (79.83, 79, 30)])
@@ -32,8 +34,9 @@ def test_unreadable_video_names_clip(tmp_path):
         contact_sheet(bad, 1.0, tmp_path / "o.jpg")
 
 
+@pytest.mark.skipif(not VID1.exists(), reason="real data not present")
 def test_real_sheet(tmp_path):
-    out = contact_sheet(DATA / "MIVIA-IWDD-500/train/videos/vid0001.mp4", 4, tmp_path / "s.jpg")
+    out = contact_sheet(VID1, 4, tmp_path / "s.jpg")
     img = cv2.imread(str(out))
     assert out.exists() and img.shape[1] <= 4 * 480
 

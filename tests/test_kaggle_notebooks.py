@@ -92,7 +92,7 @@ def _run(name, env, tmp_path):
     return nb
 
 
-@pytest.mark.skipif(not (DATA.is_dir() and cached("clip") and cached("videomae")), reason="data or weights missing")
+@pytest.mark.skipif(not ((DATA / "complaints/complaints.jsonl").exists() and cached("clip") and cached("videomae")), reason="data or weights missing")
 def test_extract_notebook_smoke(tmp_path):
     encoders = ",".join(e for e, ok in (("mclip", cached("mclip")), ("nllb_clip", cached("nllb"))) if ok)
     _run("extract_features.ipynb", {"O2_DATA": str(DATA), "O2_WORK": str(tmp_path),
@@ -179,7 +179,10 @@ def test_train_config_retrains_when_no_previous_detector(tmp_path, monkeypatch):
     monkeypatch.delenv("O2_RETRAIN", raising=False)
     monkeypatch.setenv("O2_PREV", str(tmp_path / "missing"))
     monkeypatch.setenv("O2_WORK", str(tmp_path))
-    monkeypatch.setenv("O2_DATA", str(DATA))  # the cell setdefaults it; monkeypatch restores it
+    label = tmp_path / "data/MIVIA-IWDD-500/train/labels/vid0001.json"
+    label.parent.mkdir(parents=True)
+    label.write_text("")
+    monkeypatch.setenv("O2_DATA", str(tmp_path / "data"))  # the cell setdefaults it; monkeypatch restores it
     ns = {}
     exec(TRAIN_CONFIG, ns)
     assert ns["RETRAIN_DETECTION"]
@@ -278,7 +281,7 @@ def test_extract_qvh_cell_loads_clip_itself(tmp_path):
     assert loads == ["cpu"] and len(load_text(tmp_path / "text_qvh_clip.npz")) == 2
 
 
-@pytest.mark.skipif(not (DATA.is_dir() and cached("clip") and cached("videomae")), reason="data or weights missing")
+@pytest.mark.skipif(not ((DATA / "complaints/complaints.jsonl").exists() and cached("clip") and cached("videomae")), reason="data or weights missing")
 def test_extract_reuses_previous_features(tmp_path):
     import shutil
     import zipfile

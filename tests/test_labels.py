@@ -1,8 +1,12 @@
 import shutil
 
+import pytest
+
 import paths
 from complaints import labels
 from complaints.labels import load_labels
+
+pytestmark = pytest.mark.skipif(not (paths.DATA / "MIVIA-IWDD-500/train/labels").is_dir(), reason="real data not present")
 
 
 def test_counts():
