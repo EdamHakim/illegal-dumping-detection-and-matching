@@ -6,6 +6,7 @@
 *.parquet
 *.zip
 data/
+/export/
 __pycache__/
 .ipynb_checkpoints/
 .superpowers/
