@@ -166,6 +166,11 @@ def test_train_notebook_smoke(tmp_path):
     main = ch["main_text"]  # the smoke run forces the early arm, so the non-mid path runs end to end
     assert ch["encoders"][main]["fusion"] == "early" and not ch["encoders"][main]["qvh"]
     assert all(v["fusion"] == "mid" for e, v in ch["encoders"].items() if e != main)
+    assert (tmp_path / "work/matching" / f"matcher_{main}.pt").exists()
+    assert (tmp_path / "work/o2-model-bundle.zip").exists()
+    from inference import DumpingPipeline
+    with DumpingPipeline.from_bundle(tmp_path / "work/o2-model-bundle.zip", device="cpu") as pipe:
+        assert pipe.det_arm == ch["det"] and pipe.text_encoder == main
 
 
 def test_threshold_cell_uses_top1_rule():
@@ -338,3 +343,11 @@ def test_fusion_markdown_discloses_choices():
     assert "Ties go to the simpler arm" in md
     assert "lean slightly towards the winner" in md                        # OOF bootstrap reuses the selection frames
     assert "the fusion stage chosen below" in md                           # Part 2 intro stays true if mid loses
+
+
+def test_train_exports_matcher_and_bundle():
+    from kaggle.build_notebooks import TRAIN_CELLS
+    src = "\n".join(c for k, c in TRAIN_CELLS if k == "code")
+    assert "save_matcher(" in src
+    assert "o2-model-bundle" in src
+    assert "manifest.json" in src

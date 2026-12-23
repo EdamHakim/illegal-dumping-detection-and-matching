@@ -93,6 +93,14 @@ Tests that need the data or the model weights are skipped when those are missing
 2. Attach `o2-data` and run `kaggle/extract_features.ipynb` on a T4 with internet on; the weights download from Hugging Face. Use "Save & Run All". Download `o2-features.zip`, unzip it into `features/` in the data folder, and upload it as `o2-features`.
 3. Attach `o2-data` and `o2-features`, and run `kaggle/train.ipynb` once with `RETRAIN_DETECTION = True`. Look at the closest-pairs contact sheet; if the scene groups look wrong, change `SCENE_THR` and run again.
 4. Download `WORK/detection/` into `detection/` in the data folder and upload it as `o2-detection`. Later runs with `RETRAIN_DETECTION = False` then reuse the frozen detector.
+5. Download `WORK/o2-model-bundle.zip` (the winning detector head(s), matcher checkpoint, and `manifest.json`) for standalone PyTorch inference via `inference.py`:
+
+```
+python inference.py info   --bundle o2-model-bundle.zip
+python inference.py detect --bundle o2-model-bundle.zip --video path/to/clip.mp4
+python inference.py index  --bundle o2-model-bundle.zip --videos path/to/videos/ --out act_index
+python inference.py search --bundle o2-model-bundle.zip --index act_index --lang aeb --text "..."
+```
 
 Each notebook holds all the code it runs and imports nothing from this project. After changing a module, rebuild the notebooks and import them into Kaggle again.
 

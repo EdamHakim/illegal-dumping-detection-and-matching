@@ -5,7 +5,8 @@ import pytest
 from matching.data import act_window, text_key
 from matching.metrics import end_to_end_hits, pairwise_acc, ranking_metrics, tune_threshold
 from matching.model import FusionScorer
-from matching.train import MatchConfig, cross_validate_matcher, fit_matcher, score, search
+from matching.train import (MatchConfig, cross_validate_matcher, fit_matcher, load_matcher, save_matcher, score,
+                            search)
 
 
 def synthetic_match(n_clips=20, dim=16, seed=0):
@@ -111,3 +112,35 @@ def test_fit_and_search_every_arm(fusion):
     cand = pd.DataFrame({"clip_id": clips, "onset": [onsets[c] for c in clips], "det_prob": 1.0})
     tb, _ = search(texts[comp.key.iloc[0]], comp.lang.iloc[0], m, cand, acts, {comp.lang.iloc[0]: 0.0}, "cpu")
     assert tb.score.is_monotonic_decreasing
+
+
+@pytest.mark.parametrize("fusion", ["late", "mid", "early"])
+def test_save_load_matcher_roundtrip(tmp_path, fusion):
+    feats, onsets, texts, comp, folds = synthetic_match()
+    cfg = MatchConfig(hidden=16, epochs=2, batch=4, pool=2, fusion=fusion)
+    m = fit_matcher(feats, onsets, texts, comp, list(folds.index), cfg, "cpu")
+    m.alpha = 0.5
+    thr = {"en": 1.2, "fr": 0.9, "aeb": 0.7}
+    path = tmp_path / f"matcher_{fusion}.pt"
+    save_matcher(path, m, cfg, 16, "nllb33_clip", False, thr)
+    m2, cfg2, meta = load_matcher(path, "cpu")
+    assert cfg2 == cfg and m2.alpha == pytest.approx(0.5)
+    assert meta == {"encoder": "nllb33_clip", "use_det": False, "thresholds": thr}
+    clips = list(folds.index[:3])
+    acts = [act_window(feats[c], onsets[c]) for c in clips]
+    tx = np.stack([texts[k] for k in comp.key[:4]])
+    assert np.allclose(score(m, tx, acts, "cpu"), score(m2, tx, acts, "cpu"))
+
+
+def test_load_matcher_rejects_wrong_version(tmp_path):
+    import torch
+    from matching.train import MATCHER_VERSION
+    cfg = MatchConfig(hidden=16, fusion="mid")
+    m = FusionScorer(8, hidden=16)
+    p = tmp_path / "bad.pt"
+    save_matcher(p, m, cfg, 8, "mclip", False, {"en": 0.0})
+    d = torch.load(p, weights_only=True)
+    d["version"] = MATCHER_VERSION + 1
+    torch.save(d, p)
+    with pytest.raises(ValueError, match="Unsupported matcher checkpoint version"):
+        load_matcher(p, "cpu")

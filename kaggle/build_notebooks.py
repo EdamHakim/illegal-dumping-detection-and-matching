@@ -159,13 +159,15 @@ if "mclip" in TEXT_ENCODERS and need("text_mclip.npz"):
     save_text(TEXT / "text_mclip.npz", list(comp.key), encode_mclip(list(comp.text), mclip_model()))
 if "mclip_xlmr" in TEXT_ENCODERS and need("text_mclip_xlmr.npz"):
     from multilingual_clip import pt_multilingual_clip
-    xl = pt_multilingual_clip.MultilingualCLIP.from_pretrained("M-CLIP/XLM-Roberta-Large-Vit-B-32").eval()
-    xt = transformers.AutoTokenizer.from_pretrained("M-CLIP/XLM-Roberta-Large-Vit-B-32")
+    xl = pt_multilingual_clip.MultilingualCLIP.from_pretrained(MCLIP_XLMR_REPO).eval()
+    xt = transformers.AutoTokenizer.from_pretrained(MCLIP_XLMR_REPO)
     with torch.no_grad():
         e = np.concatenate([xl.forward(list(comp.text[i:i + 32]), xt).numpy() for i in range(0, len(comp), 32)])
     save_text(TEXT / "text_mclip_xlmr.npz", list(comp.key), e / np.linalg.norm(e, axis=1, keepdims=True))
 TRANSLATIONS = {"nllb_clip": "translations.csv", "nllb33_clip": "translations_nllb33.csv"}
 FALLBACK = {"nllb33_clip": "facebook/nllb-200-distilled-1.3B"}  # pre-declared, if the 3.3B model cannot load
+repos_file = TEXT / "text_repos.json"
+used_repos = json.loads(repos_file.read_text()) if repos_file.exists() else {}
 for e, repo in NLLB_ENCODERS.items():
     if e not in TEXT_ENCODERS or not need(f"text_{e}.npz"):
         continue
@@ -186,6 +188,8 @@ for e, repo in NLLB_ENCODERS.items():
         torch.cuda.empty_cache()
     tr.to_csv(TEXT / TRANSLATIONS[e], index=False)
     save_text(TEXT / f"text_{e}.npz", list(comp.key), encode_clip_text(list(tr.english), *clip_text_model(), DEVICE))
+    used_repos[e] = repo
+    repos_file.write_text(json.dumps(used_repos, indent=2))
     print(e, "translated with", repo)
     display(tr[tr.lang == "aeb"].head(5))
 '''),
@@ -249,7 +253,9 @@ TRAIN_CELLS = [
            "video. Part 2 matches citizen complaints (en, fr, Derja) to detected acts. Every choice is made by "
            "5-fold scene-grouped cross-validation on the 400 training videos, never on test scores, although "
            "test scores from earlier runs were seen during development.\n\n"
-           "**Outputs:** `detection/` (heads, predictions, CV choices, folds, score curves) and `matching_choices.json`."),
+           "**Outputs:** `detection/` (heads, predictions, CV choices, folds, score curves), `matching/` (trained "
+           "matcher checkpoints), `matching_choices.json`, and `o2-model-bundle.zip` (the winning detector and "
+           "matcher packaged for inference)."),
     ("code", TRAIN_CONFIG),
     ("md", "# Part 1: detection\n\n`vid0340` and `vid0358` stay in detection training (the official split is "
            "kept), although the complaint dataset dropped them: they show the same events as test `vid0359` and "
@@ -647,6 +653,11 @@ CHOICES = {"main_text": MAIN_TEXT, "det": DET,
                             "thresholds": THR[e]}
                         for e in TEXT_ENCODERS}}
 (WORK / "matching_choices.json").write_text(json.dumps(CHOICES, indent=1))  # fixed before any test cell runs
+MATCH_OUT = WORK / "matching"
+MATCH_OUT.mkdir(parents=True, exist_ok=True)
+for e in TEXT_ENCODERS:
+    edim = len(next(iter(texts[e].values())))
+    save_matcher(MATCH_OUT / f"matcher_{e}.pt", final[e], mcfg(PRE[e], ARM[e]), edim, e, USE_DET[e], THR[e])
 aq = ctest.reset_index(drop=True)            # true and near-miss complaints
 is_true = (aq.kind == "true").to_numpy()
 tq = aq[is_true].reset_index(drop=True)
@@ -819,6 +830,42 @@ for e in TEXT_ENCODERS:
             rows.append({"model": e, "seed": s_, "lang": l, "R@1": ranking_metrics(sc[k], true_idx[k])["R@1"]})
 display(pd.DataFrame(rows).groupby(["model", "lang"])["R@1"].agg(["mean", "std", "min", "max"]).unstack("lang").round(3))
 '''),
+    ("md", "## Export model bundle\n\nPackages the winning detector head(s), the winning matcher checkpoint, "
+           "`matching_choices.json`, and a `manifest.json` describing the frozen Hugging Face backbones into "
+           "`o2-model-bundle.zip` for standalone PyTorch inference."),
+    ("code", '''\
+EXPORT = WORK / "export"
+if EXPORT.exists():
+    shutil.rmtree(EXPORT)
+EXPORT.mkdir(parents=True)
+det_files = (["head_clip.pt", "head_videomae.pt", "cv_fusion_late.json"]
+             if DET == "fusion_late" else [f"head_{DET}.pt", f"cv_{DET}.json"])
+for f in det_files:
+    shutil.copy(OUT / f, EXPORT / f)
+shutil.copy(MATCH_OUT / f"matcher_{MAIN_TEXT}.pt", EXPORT / f"matcher_{MAIN_TEXT}.pt")
+shutil.copy(WORK / "matching_choices.json", EXPORT / "matching_choices.json")
+TEXT_REPOS = {**NLLB_ENCODERS, "mclip": MCLIP_REPO, "mclip_xlmr": MCLIP_XLMR_REPO}
+repos_file = FEATURES / "text" / "text_repos.json"
+if repos_file.exists():
+    TEXT_REPOS.update(json.loads(repos_file.read_text()))
+manifest = {
+    "version": 1,
+    "detector": {
+        "arm": DET,
+        "heads": ["head_clip.pt", "head_videomae.pt"] if DET == "fusion_late" else [f"head_{DET}.pt"],
+        **({"fusion_late": json.loads((OUT / "cv_fusion_late.json").read_text())} if DET == "fusion_late" else {}),
+    },
+    "matcher": {
+        "encoder": MAIN_TEXT,
+        "file": f"matcher_{MAIN_TEXT}.pt",
+        "text_repo": TEXT_REPOS.get(MAIN_TEXT, ""),
+    },
+    "backbones": {"clip": CLIP_REPO, "videomae": VIDEOMAE_REPO},
+}
+(EXPORT / "manifest.json").write_text(json.dumps(manifest, indent=2))
+shutil.make_archive(str(WORK / "o2-model-bundle"), "zip", EXPORT)
+print("exported bundle:", WORK / "o2-model-bundle.zip", "| files:", sorted(p.name for p in EXPORT.iterdir()))
+'''),
     ("md", "## Checks\n\nNo test clip was used in training, folds cover exactly the training videos, and every "
            "output has the expected size."),
     ("code", '''\
@@ -830,6 +877,8 @@ for a in DET_ARMS:  # every arm, fusion_late included, can serve as DET downstre
     assert set(test_curves[a]) == set(test.clip_id) and "tau" in choice[a]
 assert set(pd.DataFrame(rank_rows).lang) == set(LANGS) and set(pd.DataFrame(nm_rows).lang) == set(LANGS)
 assert json.loads((WORK / "matching_choices.json").read_text()) == json.loads(json.dumps(CHOICES))
+assert all((MATCH_OUT / f"matcher_{e}.pt").exists() for e in TEXT_ENCODERS)
+assert (EXPORT / "manifest.json").exists() and (WORK / "o2-model-bundle.zip").exists()
 assert all(set(THR[e]) == set(LANGS) for e in TEXT_ENCODERS) and MAIN_TEXT in TEXT_ENCODERS
 assert ARM[MAIN_TEXT] in FUSIONS and all(ARM[e] == "mid" for e in TEXT_ENCODERS if e != MAIN_TEXT)
 print("all checks passed")

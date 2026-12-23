@@ -12,6 +12,7 @@ NLLB33_REPO = "facebook/nllb-200-3.3B"
 NLLB_ENCODERS = {"nllb_clip": NLLB_REPO, "nllb33_clip": NLLB33_REPO}  # encoder name -> translator
 NLLB_CODES = {"fr": "fra_Latn", "aeb": "aeb_Arab"}
 MCLIP_REPO = "sentence-transformers/clip-ViT-B-32-multilingual-v1"
+MCLIP_XLMR_REPO = "M-CLIP/XLM-Roberta-Large-Vit-B-32"
 
 
 @torch.no_grad()

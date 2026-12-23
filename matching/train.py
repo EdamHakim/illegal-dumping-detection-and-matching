@@ -1,6 +1,7 @@
 """Train the fusion scorer on (act, complaint) pairs, cross-validate it, and search acts for a complaint."""
 import copy
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -9,6 +10,9 @@ import torch
 from matching.data import act_window, near_miss_keys, pool_steps
 from matching.metrics import combine_det
 from matching.model import FusionScorer, JointScorer, contrastive_loss, margin_loss, pad_acts
+
+
+MATCHER_VERSION = 1
 
 
 @dataclass
@@ -131,3 +135,28 @@ def search(text_emb, lang, model, candidates, acts, thresholds, device, use_det=
     table = pd.DataFrame({"clip_id": candidates.clip_id.to_numpy(), "onset": candidates.onset.to_numpy(float),
                           "score": p}).sort_values("score", ascending=False, ignore_index=True, kind="stable")
     return table, bool(table.score.iloc[0] >= thresholds[lang])
+
+
+def save_matcher(path, model, cfg, dim, encoder, use_det, thresholds):
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    torch.save({
+        "state": model.state_dict(),
+        "cfg": asdict(cfg),
+        "dim": int(dim),
+        "alpha": float(model.alpha),
+        "encoder": str(encoder),
+        "use_det": bool(use_det),
+        "thresholds": {str(k): float(v) for k, v in thresholds.items()},
+        "version": MATCHER_VERSION,
+    }, path)
+
+
+def load_matcher(path, device):
+    d = torch.load(path, map_location=device, weights_only=True)
+    if d.get("version") != MATCHER_VERSION:
+        raise ValueError(f"Unsupported matcher checkpoint version: {d.get('version')!r} (expected {MATCHER_VERSION})")
+    cfg = MatchConfig(**d["cfg"])
+    model = _new(d["dim"], cfg, device, None)
+    model.load_state_dict(d["state"])
+    model.alpha = float(d["alpha"])
+    return model.eval(), cfg, {"encoder": d["encoder"], "use_det": bool(d["use_det"]), "thresholds": d["thresholds"]}
